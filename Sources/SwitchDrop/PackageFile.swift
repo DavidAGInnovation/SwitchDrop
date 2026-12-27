@@ -82,8 +82,9 @@ struct PackageFile: Identifiable {
     }
 
     var requiredGame: UInt64? {
-        guard directoryIDs.count == 1, let id = directoryIDs.first else { return nil }
-        return Self.dlcBase(id)
+        if directoryIDs.count == 1, let id = directoryIDs.first { return Self.dlcBase(id) }
+        guard directoryIDs.isEmpty, content != nil, let declaredDLCID else { return nil }
+        return Self.dlcBase(declaredDLCID)
     }
 
     func identifiedDLC(using inventory: Inventory?) -> Title? {
@@ -98,20 +99,22 @@ struct PackageFile: Identifiable {
             return .inconsistent
         }
         let identified = identifiedDLC(using: inventory)
-        // A declared ID can reveal a contradiction, but cannot prove a registration.
+        // The metadata header identifies the DLC even before it is registered on
+        // the console. It must still agree with every other available ID.
         if let declaredDLCID {
             if !directoryIDs.isEmpty && directoryIDs != [declaredDLCID] { return .inconsistent }
             if let identified, identified.id != declaredDLCID { return .inconsistent }
             if !filenameIDs.isEmpty && filenameIDs != [declaredDLCID] { return .conflict }
-            if directoryIDs.isEmpty && identified == nil { return .unknown }
         }
         if let identified {
             guard filenameIDs.isEmpty || filenameIDs == [identified.id],
                   title == nil || title == identified else { return .conflict }
-        } else if ticketlessCNMT && filenameIDs.isEmpty {
+        } else if ticketlessCNMT && (declaredDLCID == nil || content == nil) {
             return .unknown
         }
-        let ids = identified.map { Set([$0.id]) } ?? directoryIDs.union(filenameIDs)
+        let ids = identified.map { Set([$0.id]) }
+            ?? declaredDLCID.map { Set([$0]) }
+            ?? directoryIDs.union(filenameIDs)
         guard ids.contains(where: { Self.dlcBase($0) != nil }) else { return nil }
         guard ids.count == 1 else { return .ambiguous }
         guard let base = identified.flatMap({ Self.dlcBase($0.id) }) ?? requiredGame else { return .unknown }

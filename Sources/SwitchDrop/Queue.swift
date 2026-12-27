@@ -160,7 +160,7 @@ struct Entry: Identifiable {
             case .unknown:
                 lines.append(file.declaredDLCID == nil
                     ? "Couldn’t confirm the DLC ID. Check the package and refresh the paired Switch inventory."
-                    : "Blocked because neither TitleDB nor the paired Switch confirmed the declared ID and version.")
+                    : "Couldn’t validate the archive content for the ID declared in the metadata header.")
             case .unavailable: lines.append("Couldn’t confirm the base game. Connect to Switch Control and check inventory.")
             case .missing:
                 lines.append(waiting

@@ -83,6 +83,7 @@ final class SignatureTests: XCTestCase {
         let invalid = try PackageFile(URL(fileURLWithPath: bad), catalog: nil)
         let declared = try XCTUnwrap(invalid.declaredDLCID)
         XCTAssertEqual(declared, invalid.title?.id)
+        XCTAssertNotNil(invalid.content)
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: temp) }
@@ -95,7 +96,7 @@ final class SignatureTests: XCTestCase {
         XCTAssertNil(unlabeled.file.title)
         XCTAssertEqual(unlabeled.file.declaredDLCID, declared)
         XCTAssertEqual(unlabeled.caption, String(format: "NSP  ·  CNMT header  ·  %016llX", declared))
-        XCTAssertEqual(unlabeled.state, .unconfirmed)
+        XCTAssertEqual(unlabeled.state, .unavailable)
         XCTAssertEqual(unlabeled.signatureWarning, .authenticity)
         XCTAssertNil(unlabeled.match)
         print("Offline without filename ID:", unlabeled.caption, unlabeled.state.rawValue,
@@ -109,11 +110,30 @@ final class SignatureTests: XCTestCase {
         if let title = invalid.title { inventory.titles.insert(title) }
         inventory = inventory.confirmingGames([0x010051C0134F8000])
         entry.check(inventory)
-        XCTAssertEqual(entry.state, .unconfirmed)
+        XCTAssertEqual(entry.state, .authenticity)
+        XCTAssertEqual(entry.state.color, .orange)
         XCTAssertTrue(entry.file.signature.warning)
-        XCTAssertNil(entry.match)
-        XCTAssertEqual(entry.block, .unknown)
+        XCTAssertNil(entry.block)
+        XCTAssertEqual(entry.requiredGame, 0x010051C0134F8000)
+        XCTAssertEqual(invalid.installBlock(using: Inventory()), .missing)
+        XCTAssertEqual(invalid.installBlock(using: nil), .unavailable)
         XCTAssertTrue(entry.detail(waiting: false).contains(".cnmt.nca"))
+        var unlabeledWithGame = unlabeled
+        unlabeledWithGame.check(inventory)
+        XCTAssertNil(unlabeledWithGame.block)
+        XCTAssertEqual(unlabeledWithGame.state, .authenticity)
+        XCTAssertNil(unlabeledWithGame.match)
+        let kakarotWire = SimulatedSwitch([Packet(), Packet(1, 0), Packet(), Packet()])
+        try await Transfer(wire: kakarotWire, files: [invalid], inventory: inventory) { _, _, _ in }.run()
+        XCTAssertEqual(kakarotWire.output[1], Data("\(invalid.name)\n".utf8))
+        if env["SWITCHDROP_LIVE_BASE"] == "1" {
+            let live = try await Inventory.fetch()
+            XCTAssertTrue(live.baseGames.contains(0x010051C0134F8000))
+            var liveEntry = Entry(file: invalid)
+            liveEntry.check(live)
+            XCTAssertNil(liveEntry.block)
+            XCTAssertEqual(liveEntry.state, .authenticity)
+        }
         guard let clearID = env["SWITCHDROP_WARNING_WITH_ID"] else { return }
         let flagged = try PackageFile(URL(fileURLWithPath: clearID))
         guard case .failed = flagged.signature else { return XCTFail("Expected a failed header signature") }
@@ -127,10 +147,10 @@ final class SignatureTests: XCTestCase {
         XCTAssertTrue(flaggedEntry.detail(waiting: false).contains(".cnmt.nca"))
         let queue = Queue()
         queue.entries = [entry, flaggedEntry]
-        XCTAssertEqual(queue.batch.map(\.url), [flagged.url])
-        XCTAssertEqual(queue.matches, [flagged.id])
+        XCTAssertEqual(Set(queue.batch.map(\.url)), Set([invalid.url, flagged.url]))
+        XCTAssertEqual(queue.matches, [invalid.id, flagged.id])
         XCTAssertEqual(queue.signatureWarnings, 2)
-        XCTAssertEqual(queue.plannedSignatureWarnings, 1)
+        XCTAssertEqual(queue.plannedSignatureWarnings, 2)
         let wire = SimulatedSwitch([Packet(), Packet(1, 0), Packet(), Packet()])
         try await Transfer(wire: wire, files: [flagged], inventory: flaggedInventory) { _, _, _ in }.run()
         XCTAssertEqual(wire.output[1], Data("\(flagged.name)\n".utf8))

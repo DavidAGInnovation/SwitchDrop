@@ -85,7 +85,7 @@ A queued game ID determines the order. Only the installed game list can release 
 
 ### Reading a DLC ID from the package
 
-Starting with **0.2.3**, SwitchDrop reads the declared DLC ID from the [metadata archive header](https://switchbrew.org/wiki/NCA_Format) inside an NSP or NSZ. This works offline with the same local configuration used for [signature checks](#archive-signature-checks). It works even when the filename contains no ID, TitleDB has no record and the DLC has never been installed.
+Starting with **0.2.3**, SwitchDrop reads the declared DLC ID from the [metadata archive header](https://switchbrew.org/wiki/NCA_Format) inside an NSP or NSZ. This works offline with the same local configuration used for [signature checks](#archive-signature-checks). It works even when the filename contains no ID, TitleDB has no record and the DLC has never been installed. Starting with **0.2.4**, a ticketless DLC with validated archive content can use that ID for the exact installed base game check without a catalog entry or prior DLC installation.
 
 Look below the package name to see the source for ticketless DLC.
 
@@ -97,7 +97,7 @@ Look below the package name to see the source for ticketless DLC.
 
 Hover over the row to see the declared ID and the signature result. The header must identify a metadata archive, match its size and contain a DLC ID. If the header is unreadable or several metadata archives are present, SwitchDrop skips the direct reading.
 
-**ID unconfirmed** means SwitchDrop read the ID but could not confirm the ticketless package and version independently. The package stays out of the installation batch. **Authenticity failed** is a separate orange warning that can appear alongside this status. An ID that matches the filename does not establish authenticity.
+If the header ID agrees with the package filename and other available records, SwitchDrop can send the DLC when Switch Control confirms its exact base game ID. If the game is queued in the same batch, the DLC waits until the game appears in a fresh installed game list. Conflicting IDs, damaged content or a missing base game still prevent transfer. **Authenticity failed** remains an orange warning with the specific archive reason in its tooltip; it does not block transfer by itself. A matching ID does not establish authenticity or ownership, and Sphaira can still reject the package.
 
 ### Confirming packages without tickets or certificates
 
@@ -106,7 +106,7 @@ SwitchDrop hashes the single `.cnmt.nca` metadata archive and each uncompressed 
 - The [offline TitleDB catalog](#automatic-titledb-updates) works before the first installation. SwitchDrop sends no filenames or hashes to TitleDB. **On Switch** still requires an independent inventory match.
 - When the catalog has no entry, the paired lookup requires a Switch Control build that reports content IDs, complete SD and internal storage scans and one consistent registration. Identical copies count once.
 
-Both methods require an exact base game match before transfer. SwitchDrop blocks conflicting IDs or versions. A missing catalog entry is inconclusive. The lookup excludes compressed payloads, extra files, multiple metadata archives and packages with more than 16 payloads. [Archive signature checks](#archive-signature-checks) run independently of this lookup.
+An exact base game match is required before transfer, whether the DLC ID comes from the header, TitleDB or the paired inventory. SwitchDrop blocks conflicting IDs or versions. The lookup excludes compressed payloads, extra files, multiple metadata archives and packages with more than 16 payloads. [Archive signature checks](#archive-signature-checks) run independently of this lookup.
 
 ### Review blocked packages
 
@@ -116,7 +116,7 @@ The confirmation excludes blocked packages. They stay in the queue. Hover over o
 - **ID mismatch** means the filename disagrees with the package. Check the original file and edition.
 - **No base game** means the installed game list lacks the required edition.
 - **Check games** means the paired Switch could not confirm the game. Check Wi-Fi and refresh the inventory.
-- **Check IDs** or **DLC ID unclear** means the IDs are ambiguous or the DLC could not be identified independently of its filename. Check the package and paired inventory.
+- **Check IDs** or **DLC ID unclear** means the IDs are ambiguous or SwitchDrop could not read and validate an ID from the package or independent records. Check the package and paired inventory.
 
 When you confirm a batch with DLC, SwitchDrop refreshes the inventory. If the approved package list, waiting game IDs or a CNMT identification changes, it stops before sending any files. Make sure the paired Switch is the one connected by USB. The USB interface does not independently confirm the console’s identity.
 
@@ -162,7 +162,7 @@ swift test
 
 For a macOS 26 distribution build, use libraries built for macOS 26 or earlier. Set `OPENSSL_PREFIX` to the compatible OpenSSL 3 prefix if your Homebrew installation targets a newer system. Use the same prefix for tests and builds.
 
-The standard tests use simulated catalog responses and temporary storage. To test direct reading with your local configuration, set `SWITCHDROP_SIGNED` to a signed NSP and `SWITCHDROP_BAD_SIGNATURE` to a ticketless DLC NSP with a failed metadata signature and a matching `[title ID][vN]` filename. Run `swift test`. The test disables the catalog, checks a temporary copy with no ID in the filename and checks that a conflicting filename is flagged. It leaves the original files untouched.
+The standard tests use simulated catalog responses and temporary storage. To test direct reading with your local configuration, set `SWITCHDROP_SIGNED` to a signed NSP and `SWITCHDROP_BAD_SIGNATURE` to a ticketless DLC NSP with a failed metadata signature and a matching `[title ID][vN]` filename. Run `swift test`. The test disables the catalog, checks a temporary copy with no ID in the filename, checks that a conflicting filename is blocked, and uses a simulated USB peer to confirm the matching base game permits transfer while the orange warning remains. It leaves the original files untouched.
 
 Set `SWITCHDROP_TITLEDB=/path/to/pinned/inputs` to compare the native generator with the bundled digest. Set `SWITCHDROP_LIVE_TITLEDB=1` to test a full download from GitHub without modifying the app’s cache.
 
