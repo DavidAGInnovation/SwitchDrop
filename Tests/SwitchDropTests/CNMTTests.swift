@@ -136,3 +136,108 @@ final class CNMTTests: XCTestCase {
         XCTAssertEqual(ticket.installBlock(using: installed), .missing)
     }
 }
+
+extension CNMTTests {
+    private func catalog(payloadID: String? = nil, parent: String = "0100000000000000",
+                         duplicate: Bool = false) throws -> DLCCatalog {
+        let line = "\(id(meta))\t0100000000001013\t7\t\(parent)\t\(payloadID ?? id(payload))\n"
+        let data = Data((duplicate ? line + line : line).utf8)
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return try DLCCatalog(data: data, expectedDigest: digest)
+    }
+
+    func testPinnedCatalogAndInvalidInputs() throws {
+        let index = try XCTUnwrap(DLCCatalog.bundled)
+        XCTAssertEqual(index.count, 11323)
+        let record = try XCTUnwrap(index["58b46b2d9b35ede73c21772f4d3ca2cf"])
+        XCTAssertEqual(record.title, Title(id: 0x0100001017217002, version: 0))
+        XCTAssertEqual(record.payloads, ["aff79c5914d8c746f432f7b98c7376fb"])
+        XCTAssertThrowsError(try DLCCatalog(data: Data([1]), expectedDigest: DLCCatalog.digest))
+        XCTAssertThrowsError(try catalog(parent: "0100000000002000"))
+        XCTAssertThrowsError(try catalog(duplicate: true))
+        XCTAssertThrowsError(try catalog(payloadID: id(meta)))
+    }
+
+    func testCatalogIdentifiesFirstInstallWithoutClaimingPresence() async throws {
+        let file = try PackageFile(package().url, catalog: catalog())
+        var item = Entry(file: file)
+        XCTAssertEqual(item.cnmtTitle, title)
+        XCTAssertEqual(item.state, .unavailable)
+        XCTAssertNil(item.match)
+        let fresh = try await inventory(sd: "")
+        item.check(fresh)
+        XCTAssertEqual(item.match, false)
+        XCTAssertEqual(item.state, .ready)
+        XCTAssertTrue(item.caption.contains("CNMT catalog"))
+        let wire = SimulatedSwitch([Packet(), Packet()])
+        try Transfer(wire: wire, files: [file], inventory: fresh) { _, _, _ in }.run()
+        XCTAssertEqual(wire.output[1], Data("No label.nsp\n".utf8))
+        item.check(try await inventory())
+        XCTAssertEqual(item.state, .matched)
+        item.check(nil)
+        XCTAssertEqual(item.state, .unavailable)
+        XCTAssertEqual(item.cnmtTitle, title)
+    }
+
+    func testCatalogNeverOverridesConflictsOrMismatchedPayloads() async throws {
+        let db = try await inventory(sd: "")
+        let other = try await inventory(sd: row.replacingOccurrences(of: "0100000000001013", with: "0100000000003013"))
+        let differentMeta = try await inventory(sd: row.replacingOccurrences(of: id(meta), with: id(Data([1]))))
+        let file = try PackageFile(package().url, catalog: catalog())
+        XCTAssertEqual(file.installBlock(using: other), .inconsistent)
+        XCTAssertEqual(file.installBlock(using: differentMeta), .inconsistent)
+        for name in ["[0100000000003013][v7].nsp", "[0100000000001013][v0].nsp"] {
+            let conflict = try PackageFile(package(name).url, catalog: catalog())
+            XCTAssertEqual(conflict.installBlock(using: db), .conflict)
+        }
+        let wrong = try PackageFile(file.url, catalog: catalog(payloadID: id(Data([2]))))
+        XCTAssertEqual(wrong.installBlock(using: db), .invalidContent)
+        var bytes = try Data(contentsOf: file.url)
+        bytes[bytes.count - 1] ^= 1
+        try bytes.write(to: file.url)
+        let corrupt = try PackageFile(file.url, catalog: catalog())
+        XCTAssertEqual(corrupt.installBlock(using: db), .invalidContent)
+        for (blocked, inventory) in [(file, other), (wrong, db), (corrupt, db)] {
+            let wire = SimulatedSwitch([Packet()])
+            XCTAssertThrowsError(try Transfer(wire: wire, files: [blocked], inventory: inventory) { _, _, _ in }.run())
+            XCTAssertTrue(wire.output.isEmpty)
+        }
+    }
+
+    @MainActor
+    func testMixedQueueRequiresConfirmedEditionBeforeSecondBatch() async throws {
+        let queue = Queue()
+        let dlc = try PackageFile(package().url, catalog: catalog())
+        let missing = try await inventory(sd: "", game: false)
+        let installed = try await inventory(sd: "")
+        func image(_ name: String) throws -> PackageFile {
+            let url = dir.appendingPathComponent(name + ".xci")
+            try Data([1]).write(to: url)
+            return try PackageFile(url)
+        }
+        let patch = try image("[0100000000000800][v1]")
+        let game = try image("[0100000000000000][v0]")
+        let other = try image("[0100000000002000][v0]")
+        queue.entries = [Entry(file: dlc), Entry(file: patch), Entry(file: other)]
+        queue.entries[0].check(missing)
+        XCTAssertTrue(queue.waitingIDs.isEmpty)
+        XCTAssertEqual(queue.blocked, 1)
+        queue.entries[2] = Entry(file: game)
+        XCTAssertEqual(queue.waitingIDs, [dlc.id])
+        XCTAssertEqual(queue.blocked, 0)
+        XCTAssertEqual(queue.batch.map(\.id), [game.id, patch.id])
+        queue.entries[0].check(installed)
+        XCTAssertEqual(queue.batch.map(\.id), [game.id, patch.id, dlc.id])
+        queue.entries[1].submitted = true
+        queue.entries[2].submitted = true
+        queue.entries[0].check(missing)
+        XCTAssertEqual(queue.waitingIDs, [dlc.id])
+        queue.entries[1].finished = true
+        queue.entries[2].finished = true
+        XCTAssertTrue(queue.waitingIDs.isEmpty)
+        XCTAssertTrue(queue.batch.isEmpty)
+        XCTAssertEqual(queue.entries[0].state, .missingGame)
+        queue.entries[0].check(installed)
+        XCTAssertEqual(queue.batch.map(\.id), [dlc.id])
+    }
+}

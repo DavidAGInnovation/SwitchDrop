@@ -12,20 +12,32 @@ A native macOS app for sending games, updates and DLC to Sphaira over USB. Built
 
 ## DLC edition checks
 
-SwitchDrop automatically checks DLC against the installed base games on the paired Switch. It reads title IDs from `.tik` and `.cert` entries in NSP and NSZ packages, compares them with IDs in the filename and checks the exact parent game ID. A game with the same name but a different ID does not qualify. Only a game already listed by Switch Control counts. If you add the game and its DLC together, install the game first and use **More → Check Inventory**.
+SwitchDrop automatically checks DLC against the installed base games on the paired Switch. It reads title IDs from `.tik` and `.cert` entries in NSP and NSZ packages, compares them with IDs in the filename and checks the exact parent game ID. A game with the same name but a different ID does not qualify. Only an installed base game confirmed by Switch Control counts.
+
+### Add a game, update and DLC together
+
+Drop all three into the same queue. SwitchDrop lists recognizable base games first in the USB manifest, then updates, then eligible DLC. You can review the queue in its original order.
+
+- **New game.** If the matching game is queued, its DLC shows **After game**. Confirm the game and update first. SwitchDrop keeps the DLC in the queue and checks the paired inventory when the session ends. Check **Installed** and **Failed** in Sphaira. Once the game is confirmed, reopen the USB tab if it says **Finished** and click **Install…** again for the remaining DLC.
+- **Game already installed.** The update and compatible DLC can go in the same batch. Use **Remove Matches** first if you want to omit installed versions.
+- **Game missing or installation failed.** The DLC stays blocked. Use **More → Check Inventory** after installing the correct edition. An update alone cannot satisfy this check.
+
+A recognizable game ID in the queue is only a scheduling hint. A filename or a completed USB read cannot prove that the game installed. Check the update result separately because a DLC may require a newer game version.
 
 ### Packages without tickets or certificates
 
-When neither entry is present, SwitchDrop looks for one `.cnmt.nca` metadata archive. A **CNMT** label beside the ID means SwitchDrop identified the DLC and version from the paired console, even if the package filename has no ID. Use **More → Check Inventory** to refresh the match.
+SwitchDrop hashes the single `.cnmt.nca` metadata archive and each uncompressed `.nca` payload. The first 16 bytes of every SHA-256 digest must match the archive’s content ID. The metadata ID and exact set of payload IDs identify the DLC version even if the package filename contains no title ID.
 
-SwitchDrop hashes the metadata archive and each uncompressed `.nca` payload in the package. The first 16 bytes of each SHA-256 digest must match the archive’s content ID. The metadata ID must identify a single complete DLC registration with the same set of payload IDs across the SD and internal storage inventories. Identical copies count once. SwitchDrop checks the exact base game edition and any ID or version in the filename before allowing the package.
+- **CNMT catalog** identifies a match in the bundled [TitleDB metadata snapshot](https://github.com/blawar/titledb/tree/78681d452e2002a9911b3ca6b4caddb4e25febcd). This works before the first installation. Identification is offline. SwitchDrop sends no filenames or hashes to TitleDB. **On Switch** still requires an independent inventory match.
+- **CNMT** identifies a match through the paired Switch when the catalog has no entry. This requires a Switch Control build that reports content IDs, complete SD and internal storage scans and one consistent registration. Identical copies count once.
 
-This fallback only recognizes versions already registered on the paired Switch. It needs a Switch Control build that reports content IDs and complete scans of both storage locations. New ticketless DLC, compressed payloads, extra files, multiple metadata archives or more than 16 payloads cannot be identified this way. SwitchDrop reads no console keys and performs no signature or license check.
+Both methods require an exact base game match before transfer. SwitchDrop blocks conflicting IDs or versions. A missing catalog entry is inconclusive. The lookup excludes compressed payloads, extra files, multiple metadata archives and packages with more than 16 payloads. SwitchDrop reads no console keys and performs no signature or license check.
 
 ### Review blocked packages
 
 The confirmation counts only eligible packages. Blocked rows stay in the queue. Hover over one to see the reason and the required game ID when available.
 
+- **Invalid package** means the archives failed validation against a recognized metadata ID. **ID conflict** means the catalog and Switch disagree. Check the original package and edition before proceeding.
 - **ID mismatch** means the filename disagrees with the package. Check the original file and edition.
 - **No base game** means the installed game list lacks the required edition.
 - **Check games** means the paired Switch could not confirm the game. Check Wi-Fi and refresh the inventory.
@@ -50,6 +62,14 @@ SwitchDrop checks the paired console automatically when you add packages and aft
 
 For filename matching, include one pair such as `[0100000011D90800][v393216]`. The app checks numeric base, patch and complete DLC records. An incomplete list of games can still provide exact matches. SwitchDrop checks SD card and internal DLC independently and accepts each storage only after all pages agree. A missing entry in an incomplete list is inconclusive. For discovery, keep both devices on the same local network and allow SwitchDrop local network access in macOS if prompted.
 
+## Catalog provenance
+
+The app ships with 11,323 DLC records from [TitleDB](https://github.com/blawar/titledb), a community-maintained metadata source. See [its MIT license](Sources/SwitchDrop/Catalog/TitleDB-LICENSE.txt). The catalog covers a subset of releases. SwitchDrop checks the bundled file’s SHA-256 before use. If it is unavailable or damaged, the paired lookup remains available. SwitchDrop Help displays the loaded count.
+
+[The generator](Scripts/catalog.py) verifies pinned input digests before joining `cnmts.json` and `ncas.json`. It includes only single-version DLC with a unique metadata archive, an explicit matching parent game and matching payload records. The NCA index lacks a version field, so the generator excludes ambiguous joins. The result contains only IDs and versions.
+
+Run `python3 Scripts/catalog.py --check` to reproduce and compare the snapshot, or add `--source /path/to/inputs` to use local copies of both JSON files and `LICENSE`. Normal builds need no catalog downloads. To update the snapshot, review the upstream revision and input hashes, update the generator pins and regenerate. Review the diff, update the digest in `DLCCatalog.swift` and update the count in this README and the catalog test before rebuilding.
+
 ## Build and test
 
 Install Xcode with the macOS 26 SDK or later, Homebrew and libusb. The build script copies the dynamic library and its license into the app and applies a local ad hoc signature.
@@ -61,6 +81,6 @@ open .build/SwitchDrop.app
 swift test
 ```
 
-Set `LIBUSB_PREFIX="$(brew --prefix libusb)"` for direct SwiftPM builds outside the default Apple silicon Homebrew path. To run the optional read-only test with an existing paired Switch, use `SWITCHDROP_CHECK="/path/to/packages" swift test`. This probes USB descriptors, reads packages and queries the inventory. To assert a CNMT match for a single file, also set `SWITCHDROP_EXPECT_CNMT` to its uppercase 16-digit title ID. Protocol tests use a simulated Switch. No test sends packages to hardware.
+Set `LIBUSB_PREFIX="$(brew --prefix libusb)"` for direct SwiftPM builds outside the default Apple silicon Homebrew path. To run the optional read-only test with an existing paired Switch, use `SWITCHDROP_CHECK="/path/to/packages" swift test`. This probes USB descriptors, reads packages and queries the inventory. To assert a CNMT match for a single file, also set `SWITCHDROP_EXPECT_CNMT` to its uppercase 16-digit title ID. Tests simulate a first-time catalog match, conflicting metadata and staged game, update and DLC batches. Protocol tests use a simulated Switch. No test sends packages to hardware.
 
 The USB implementation follows [Sphaira](https://github.com/NaGaa95/sphaira/tree/1.1.6). [libusb](https://libusb.info/) is dynamically linked under LGPL 2.1 or later. The source and rebuild instructions here allow a compatible replacement library.

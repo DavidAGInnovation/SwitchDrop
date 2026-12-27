@@ -8,6 +8,8 @@ bundle=".build/SwitchDrop.app/Contents"
 mkdir -p "$bundle"/{MacOS,Frameworks,Resources} .build/SwitchDrop.iconset
 swift Resources/Icon.swift .build/SwitchDrop.iconset
 iconutil -c icns .build/SwitchDrop.iconset -o "$bundle/Resources/SwitchDrop.icns"
+mkdir -p "$bundle/Resources/Catalog"
+cp Sources/SwitchDrop/Catalog/{DLC.tsv,TitleDB-LICENSE.txt} "$bundle/Resources/Catalog/"
 cp Resources/Info.plist "$bundle/"
 cp "$bin/SwitchDrop" "$bundle/MacOS/"
 lib="libusb-1.0.0.dylib"

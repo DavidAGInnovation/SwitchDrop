@@ -55,6 +55,11 @@ struct PackageFile: Identifiable {
     let directoryIDs: Set<UInt64>
     let content: DLCContent?
     let ticketlessCNMT: Bool
+    let catalogRecord: DLCCatalog.Record?
+    var catalogTitle: Title? {
+        guard let content, let catalogRecord, catalogRecord.payloads == content.payloads else { return nil }
+        return catalogRecord.title
+    }
     let filenameIDs: Set<UInt64>
     var conflictingID: UInt64? {
         guard directoryIDs.count == 1, let id = directoryIDs.first,
@@ -70,7 +75,7 @@ struct PackageFile: Identifiable {
     }
 
     enum Block {
-        case conflict, ambiguous, unknown, unavailable, missing
+        case conflict, ambiguous, unknown, unavailable, missing, invalidContent, inconsistent
     }
 
     var requiredGame: UInt64? {
@@ -80,11 +85,15 @@ struct PackageFile: Identifiable {
 
     func identifiedDLC(using inventory: Inventory?) -> Title? {
         guard let content else { return nil }
-        return inventory?.identify(content)
+        return catalogTitle ?? inventory?.identify(content)
     }
 
     func installBlock(using inventory: Inventory?) -> Block? {
         if conflictingID != nil { return .conflict }
+        if catalogRecord != nil && catalogTitle == nil { return .invalidContent }
+        if let content, let catalogTitle, inventory?.contradicts(content, title: catalogTitle) == true {
+            return .inconsistent
+        }
         let identified = identifiedDLC(using: inventory)
         if let identified {
             guard filenameIDs.isEmpty || filenameIDs == [identified.id],
@@ -101,9 +110,14 @@ struct PackageFile: Identifiable {
         return inventory.incomplete.contains(.games) ? .unavailable : .missing
     }
 
+    var orderingID: UInt64? {
+        if directoryIDs.count == 1 { return directoryIDs.first }
+        return filenameIDs.count == 1 ? filenameIDs.first : nil
+    }
+
     var name: String { url.lastPathComponent }
 
-    init(_ source: URL) throws {
+    init(_ source: URL, catalog: DLCCatalog? = .bundled) throws {
         url = source.standardizedFileURL.resolvingSymlinksInPath()
         guard Self.extensions.contains(url.pathExtension.lowercased()),
               !url.lastPathComponent.contains(where: { $0.isNewline }) else {
@@ -126,12 +140,14 @@ struct PackageFile: Identifiable {
             required = layout.required
             directoryIDs = layout.ids
             content = layout.content
+            catalogRecord = layout.ticketlessCNMT ? layout.metaID.flatMap { catalog?[$0] } : nil
             ticketlessCNMT = layout.ticketlessCNMT
         } else {
             // Cartridge images may contain partitions the console never asks for.
             required = IndexSet(integersIn: 0..<length)
             directoryIDs = []
             content = nil
+            catalogRecord = nil
             ticketlessCNMT = false
         }
     }
@@ -180,6 +196,7 @@ struct PackageFile: Identifiable {
         let required: IndexSet
         let ids: Set<UInt64>
         let ticketlessCNMT: Bool
+        let metaID: String?
         let content: DLCContent?
     }
 
@@ -198,7 +215,7 @@ struct PackageFile: Identifiable {
         var result = IndexSet(integersIn: 0..<start)
         var ids = Set<UInt64>()
         var archives = [Archive]()
-        var hasMeta = false
+        var metaID: String?
         for i in 0..<n {
             let at = 24 * i
             let offset = table.little(UInt64.self, at: at)
@@ -217,7 +234,7 @@ struct PackageFile: Identifiable {
                     ids.insert(id)
                 } else if entry.wholeMatch(of: #/[a-f0-9]{32}(\.cnmt)?\.nca/#) != nil {
                     let meta = entry.hasSuffix(".cnmt.nca")
-                    hasMeta = hasMeta || meta
+                    if meta { metaID = String(entry.prefix(32)) }
                     archives.append(Archive(id: String(entry.prefix(32)), range: range, meta: meta))
                 }
             }
@@ -225,7 +242,7 @@ struct PackageFile: Identifiable {
             result.insert(integersIn: range)
         }
         guard result.count > start else { throw invalid }
-        let candidate = ids.isEmpty && hasMeta
+        let candidate = ids.isEmpty && metaID != nil
         var content: DLCContent?
         if candidate, archives.count == n, n <= 17, archives.allSatisfy({ !$0.range.isEmpty }),
            archives.filter(\.meta).count == 1, let meta = archives.first(where: \.meta),
@@ -234,7 +251,7 @@ struct PackageFile: Identifiable {
            try archives.allSatisfy({ try $0.meta || $0.matchesID(in: file) }) {
             content = identity
         }
-        return Layout(required: result, ids: ids, ticketlessCNMT: candidate, content: content)
+        return Layout(required: result, ids: ids, ticketlessCNMT: candidate, metaID: metaID, content: content)
     }
 
     static func expand(_ urls: [URL]) -> ([PackageFile], [String]) {

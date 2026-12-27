@@ -82,6 +82,15 @@ struct Inventory {
         return entry.title
     }
 
+    // A public catalog must never override conflicting evidence on this console.
+    func contradicts(_ content: DLCContent, title: Title) -> Bool {
+        let expected = Registration(title: title, payloads: content.payloads)
+        if let candidates = registrations[content.cnmt], candidates != [expected] { return true }
+        return registrations.contains { meta, candidates in
+            meta != content.cnmt && candidates.contains { $0.title == title }
+        }
+    }
+
     var usbReleased = false
     private(set) var incomplete = Set<Source>()
 

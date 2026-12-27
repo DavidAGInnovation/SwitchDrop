@@ -17,12 +17,16 @@ struct Entry: Identifiable {
     var before: Bool? = nil
     private(set) var cnmtTitle: Title?
     var requiredGame: UInt64? { cnmtTitle.flatMap { PackageFile.dlcBase($0.id) } ?? file.requiredGame }
+    var installOrder: Int {
+        if requiredGame != nil { return 2 }
+        return file.orderingID.map { $0 & 0x1fff == 0x800 } == true ? 1 : 0
+    }
     var alternateMatch = false
     private(set) var block: PackageFile.Block?
 
     init(file: PackageFile) {
         self.file = file
-        block = file.installBlock(using: nil)
+        check(nil)
     }
 
     mutating func check(_ inventory: Inventory?) {
@@ -40,6 +44,7 @@ struct Entry: Identifiable {
     }
 
     enum State: String {
+        case waiting = "After game", invalid = "Invalid package", inconsistent = "ID conflict"
         case ready = "Queued", matched = "On Switch", active = "Sending", sent = "Sent"
         case verified = "Verified", existing = "Already present", partial = "Unverified"
         case conflict = "ID mismatch", previouslySeen = "Seen before"
@@ -51,6 +56,7 @@ struct Entry: Identifiable {
             case .matched, .existing: return "checkmark.circle"
             case .verified: return "checkmark.circle.fill"
             case .ready: return "circle.dotted"
+            case .waiting: return "clock"
             case .active, .sent: return "arrow.up.circle"
             default: return "exclamationmark.triangle"
             }
@@ -58,7 +64,7 @@ struct Entry: Identifiable {
         var color: Color {
             switch self {
             case .verified, .matched, .existing: return .green
-            case .ready: return .secondary
+            case .ready, .waiting: return .secondary
             case .active, .sent: return .accentColor
             default: return .orange
             }
@@ -68,6 +74,8 @@ struct Entry: Identifiable {
     var state: State {
         if !submitted, let block {
             switch block {
+            case .invalidContent: return .invalid
+            case .inconsistent: return .inconsistent
             case .conflict: return .conflict
             case .ambiguous: return .ambiguous
             case .unknown: return .unknown
@@ -101,7 +109,8 @@ struct Entry: Identifiable {
     var caption: String {
         let ext = file.url.pathExtension.uppercased()
         if let title = cnmtTitle {
-            return String(format: "%@  ·  CNMT  ·  %016llX  ·  v%u", ext, title.id, title.version)
+            let source = file.catalogTitle == nil ? "CNMT" : "CNMT catalog"
+            return String(format: "%@  ·  %@  ·  %016llX  ·  v%u", ext, source, title.id, title.version)
         }
         guard let title = file.title else {
             if let id = file.directoryIDs.first, file.directoryIDs.count == 1 {
@@ -115,7 +124,9 @@ struct Entry: Identifiable {
     var detail: String {
         var lines = [file.name, "\(bytes(file.required.count)) of package data"]
         if opened { lines.append("\(bytes(covered)) requested and sent") }
-        if cnmtTitle != nil {
+        if file.catalogTitle != nil {
+            lines.append("The CNMT and all payloads match the bundled TitleDB catalog. Installation is checked separately.")
+        } else if cnmtTitle != nil {
             lines.append("The CNMT and all payloads match one installed DLC on the paired Switch.")
         }
         if let other = file.conflictingID {
@@ -124,6 +135,8 @@ struct Entry: Identifiable {
         }
         if !submitted, let block {
             switch block {
+            case .invalidContent: lines.append("The archives don’t match the catalog entry for this CNMT. Check the original package.")
+            case .inconsistent: lines.append("The paired Switch and the catalog disagree about the content IDs. Check the package and edition.")
             case .conflict: lines.append("Blocked because the package and filename disagree.")
             case .ambiguous: lines.append("Blocked because the package lists multiple IDs including DLC. Use separate files.")
             case .unknown: lines.append("Couldn’t confirm the DLC ID. Check the package and refresh the paired Switch inventory.")
@@ -167,7 +180,29 @@ struct Entry: Identifiable {
     var busy: Bool { importing || checking || sending }
     var pending: [Entry] { entries.filter { !$0.submitted } }
     var eligible: [Entry] { pending.filter { $0.block == nil } }
-    var blocked: Int { pending.count - eligible.count }
+    // A queued base is a scheduling hint only. The inventory remains the
+    // authority for every DLC check, including the final USB guard.
+    var waitingIDs: Set<UUID> {
+        let bases = Set(entries.compactMap { row -> UInt64? in
+            guard row.block == nil, !row.finished, let id = row.file.orderingID,
+                  id & 0x1fff == 0 else { return nil }
+            return id
+        })
+        return Set(pending.compactMap { row in
+            guard row.block == .missing || row.block == .unavailable,
+                  let base = row.requiredGame, bases.contains(base) else { return nil }
+            return row.id
+        })
+    }
+    var blocked: Int { pending.count - eligible.count - waitingIDs.count }
+    var waitingMessage: String {
+        let count = waitingIDs.count
+        return count == 0 ? "" : "\(count) DLC waiting for the game. Confirm a second batch after the inventory check."
+    }
+    var batch: [PackageFile] {
+        // Stable ordering, even if Finder provided the DLC or patch first.
+        eligible.sorted { $0.installOrder < $1.installOrder }.map(\.file)
+    }
     var canStart: Bool { !busy && device == .sphaira && !eligible.isEmpty }
     var matches: Set<UUID> { Set(eligible.filter { $0.match == true }.map(\.id)) }
     var summary: String {
@@ -294,7 +329,8 @@ struct Entry: Identifiable {
             inventory = nil
         }
         guard canStart else { return }
-        let files = eligible.map(\.file)
+        let waiting = waitingIDs
+        let files = batch
         guard Set(files.map(\.name)).count == files.count else {
             message = "Two files share a name. Remove or rename one before installing."
             return
@@ -342,7 +378,12 @@ struct Entry: Identifiable {
             worker = nil
             sending = false
             stopping = false
-            if hadRequests { await verify() }
+            if hadRequests {
+                await verify()
+                if eligible.contains(where: { waiting.contains($0.id) }) {
+                    note = "Game confirmed. Reopen Sphaira’s USB tab and confirm the remaining DLC."
+                }
+            }
         }
     }
 }

@@ -8,6 +8,7 @@ let package = Package(
     targets: [
         .target(name: "CLink", cSettings: [.unsafeFlags(["-I" + brew + "/include"])],
                 linkerSettings: [.unsafeFlags(["-L" + brew + "/lib"]), .linkedLibrary("usb-1.0")]),
-        .executableTarget(name: "SwitchDrop", dependencies: ["CLink"]),
+        .executableTarget(name: "SwitchDrop", dependencies: ["CLink"],
+                          resources: [.copy("Catalog")]),
         .testTarget(name: "SwitchDropTests", dependencies: ["SwitchDrop"])
     ], swiftLanguageModes: [.v5])
