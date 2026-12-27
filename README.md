@@ -46,6 +46,17 @@ This updater only downloads metadata. Use the [latest DMG](https://github.com/Da
 4. If you have paired Switch Control, confirm the paired console is also the USB console. **Remove Matches** omits queued files whose ID and version match the inventory. No matches are removed automatically.
 5. Click **Install…** and confirm once for the whole batch, including DLC marked **After game**. Keep Sphaira’s USB tab open and Wi-Fi connected until the session ends. Check **Installed** and **Failed** on the Switch. **⌘.** cancels a transfer. Cancelling leaves completed installations in place.
 
+## Archive signature checks
+
+Starting with **0.2.1**, SwitchDrop can check Nintendo’s signatures on the metadata and content archive headers in NSP and NSZ files. Version 0.2.0 of the DMG predates this feature. Hover over the package name or status for the result.
+
+SwitchDrop uses the local `header_key` entry in `~/.config/eshop-version/common.keys` when you add files. The check runs on your Mac. SwitchDrop ships only the public verification keys. It never saves or uploads your header key. If the file is absent, the tooltip says signatures were not checked and the usual ID and edition checks still apply. After changing your configuration, remove the packages from the queue and add them again.
+
+- **Authenticity failed** means a Nintendo signature did not match the archive header. The tooltip names the affected archive and says whether it contains metadata or content. SwitchDrop blocks the package even if the same ID and version appear on your Switch.
+- **Can’t check signature** means the configured key file or an archive header could not be read, or the signature generation is unsupported. The package stays blocked. Hover for the specific reason.
+
+SwitchDrop checks the fixed-key RSA-PSS signature on each NCA header, including the header retained in compressed NCZ entries. It rechecks the header bytes before sending a file. A passing signature authenticates the signed header only. It cannot establish the integrity of every payload byte, ticket validity or ownership. XCI and XCZ images are outside this check.
+
 ## DLC edition checks
 
 SwitchDrop automatically checks DLC against the installed base games on the paired Switch. It reads title IDs from `.tik` and `.cert` entries in NSP and NSZ packages, compares them with IDs in the filename and checks the exact parent game ID. A game with the same name but a different ID does not qualify. Only an installed base game confirmed by Switch Control counts.
@@ -75,7 +86,7 @@ SwitchDrop hashes the single `.cnmt.nca` metadata archive and each uncompressed 
 - **CNMT catalog** identifies a match in the [offline TitleDB catalog](#automatic-titledb-updates). This works before the first installation. Identification is offline. SwitchDrop sends no filenames or hashes to TitleDB. **On Switch** still requires an independent inventory match.
 - **CNMT** identifies a match through the paired Switch when the catalog has no entry. This requires a Switch Control build that reports content IDs, complete SD and internal storage scans and one consistent registration. Identical copies count once.
 
-Both methods require an exact base game match before transfer. SwitchDrop blocks conflicting IDs or versions. A missing catalog entry is inconclusive. The lookup excludes compressed payloads, extra files, multiple metadata archives and packages with more than 16 payloads. SwitchDrop reads no console keys and performs no signature or license check.
+Both methods require an exact base game match before transfer. SwitchDrop blocks conflicting IDs or versions. A missing catalog entry is inconclusive. The lookup excludes compressed payloads, extra files, multiple metadata archives and packages with more than 16 payloads. [Archive signature checks](#archive-signature-checks) run independently of this lookup.
 
 ### Review blocked packages
 
@@ -89,7 +100,7 @@ The confirmation excludes blocked packages. They stay in the queue. Hover over o
 
 When you confirm a batch with DLC, SwitchDrop refreshes the inventory. If the approved package list, waiting game IDs or a CNMT identification changes, it stops before sending any files. Make sure the paired Switch is the one connected by USB. The USB interface does not independently confirm the console’s identity.
 
-This check covers identifiable DLC. It cannot detect every mislabelled package or inspect the contents of XCI/XCZ images. It does not authenticate package contents, check ownership or guarantee that a game update is recent enough to use the DLC.
+The edition check covers identifiable DLC. It cannot detect every mislabelled package or guarantee that a game update is recent enough to use the DLC.
 
 ## Understanding results
 
@@ -120,16 +131,18 @@ Run `python3 Scripts/catalog.py --check` to reproduce and compare the snapshot, 
 
 ## Build and test
 
-Install Xcode with the macOS 26 SDK or later, Homebrew and libusb. The build script copies the dynamic library and its license into the app and applies a local ad hoc signature. The [v0.2.0 release](https://github.com/DavidAGInnovation/SwitchDrop/releases/tag/v0.2.0) includes the source archive for the bundled libusb 1.0.30.
+Install Xcode with the macOS 26 SDK or later and Homebrew. The build script bundles libusb, statically links OpenSSL’s libcrypto for reading encrypted headers, includes both licenses and applies a local ad hoc signature. macOS Security verifies the signatures. The [v0.2.0 release](https://github.com/DavidAGInnovation/SwitchDrop/releases/tag/v0.2.0) includes the source archive for the bundled libusb 1.0.30.
 
 ```sh
-brew install libusb
+brew install libusb openssl@3
 ./build.sh
 open .build/SwitchDrop.app
 swift test
 ```
 
-The standard tests use simulated catalog responses and temporary storage. Set `SWITCHDROP_TITLEDB=/path/to/pinned/inputs` when running `swift test` to compare the native generator with the bundled digest. Set `SWITCHDROP_LIVE_TITLEDB=1` to test a full download from GitHub without modifying the app’s cache.
+For a macOS 26 distribution build, use libraries built for macOS 26 or earlier. Set `OPENSSL_PREFIX` to the compatible OpenSSL 3 prefix if your Homebrew installation targets a newer system. Use the same prefix for tests and builds.
+
+The standard tests use simulated catalog responses and temporary storage. To test signatures with your own files and local configuration, set `SWITCHDROP_SIGNED` to a signed NSP and `SWITCHDROP_BAD_SIGNATURE` to one with a failed metadata signature when running `swift test`. This test uses a simulated USB connection. Set `SWITCHDROP_TITLEDB=/path/to/pinned/inputs` to compare the native generator with the bundled digest. Set `SWITCHDROP_LIVE_TITLEDB=1` to test a full download from GitHub without modifying the app’s cache.
 
 Set `LIBUSB_PREFIX="$(brew --prefix libusb)"` for direct SwiftPM builds outside the default Apple silicon Homebrew path. To run the optional read-only test with an existing paired Switch, use `SWITCHDROP_CHECK="/path/to/packages" swift test`. This probes USB descriptors, reads packages and queries the inventory. To assert a CNMT match for a single file, also set `SWITCHDROP_EXPECT_CNMT` to its uppercase 16-digit title ID. The default tests simulate file requests, including a game, update and multiple DLC packages in one session, wrong editions, timeouts and cancellation.
 

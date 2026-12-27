@@ -37,7 +37,7 @@ final class CNMTTests: XCTestCase {
         }
         let url = dir.appendingPathComponent(name)
         try (header + names + body).write(to: url)
-        return try PackageFile(url)
+        return try PackageFile(url, verifier: .unconfigured)
     }
 
     var row: String {
@@ -126,7 +126,7 @@ final class CNMTTests: XCTestCase {
             try data.write(to: file.url)
             try FileManager.default.setAttributes([.modificationDate: try XCTUnwrap(file.modified)], ofItemAtPath: file.url.path)
             XCTAssertThrowsError(try file.open())
-            XCTAssertEqual(try PackageFile(file.url).installBlock(using: installed), .unknown)
+            XCTAssertEqual(try PackageFile(file.url, verifier: .unconfigured).installBlock(using: installed), .unknown)
         }
         for extra in ["unlisted.bin", id(meta) + ".cnmt.nca", id(payload) + ".nca"] {
             XCTAssertEqual(try package(extra: extra).installBlock(using: installed), .unknown)
@@ -159,7 +159,7 @@ extension CNMTTests {
     }
 
     func testCatalogIdentifiesFirstInstallWithoutClaimingPresence() async throws {
-        let file = try PackageFile(package().url, catalog: catalog())
+        let file = try PackageFile(package().url, catalog: catalog(), verifier: .unconfigured)
         var item = Entry(file: file)
         XCTAssertEqual(item.cnmtTitle, title)
         XCTAssertEqual(item.state, .unavailable)
@@ -183,19 +183,19 @@ extension CNMTTests {
         let db = try await inventory(sd: "")
         let other = try await inventory(sd: row.replacingOccurrences(of: "0100000000001013", with: "0100000000003013"))
         let differentMeta = try await inventory(sd: row.replacingOccurrences(of: id(meta), with: id(Data([1]))))
-        let file = try PackageFile(package().url, catalog: catalog())
+        let file = try PackageFile(package().url, catalog: catalog(), verifier: .unconfigured)
         XCTAssertEqual(file.installBlock(using: other), .inconsistent)
         XCTAssertEqual(file.installBlock(using: differentMeta), .inconsistent)
         for name in ["[0100000000003013][v7].nsp", "[0100000000001013][v0].nsp"] {
-            let conflict = try PackageFile(package(name).url, catalog: catalog())
+            let conflict = try PackageFile(package(name).url, catalog: catalog(), verifier: .unconfigured)
             XCTAssertEqual(conflict.installBlock(using: db), .conflict)
         }
-        let wrong = try PackageFile(file.url, catalog: catalog(payloadID: id(Data([2]))))
+        let wrong = try PackageFile(file.url, catalog: catalog(payloadID: id(Data([2]))), verifier: .unconfigured)
         XCTAssertEqual(wrong.installBlock(using: db), .invalidContent)
         var bytes = try Data(contentsOf: file.url)
         bytes[bytes.count - 1] ^= 1
         try bytes.write(to: file.url)
-        let corrupt = try PackageFile(file.url, catalog: catalog())
+        let corrupt = try PackageFile(file.url, catalog: catalog(), verifier: .unconfigured)
         XCTAssertEqual(corrupt.installBlock(using: db), .invalidContent)
         for (blocked, inventory) in [(file, other), (wrong, db), (corrupt, db)] {
             let wire = SimulatedSwitch([Packet()])
@@ -207,13 +207,13 @@ extension CNMTTests {
     @MainActor
     func testSinglePlanIncludesOnlyMatchingDeferredDLC() async throws {
         let queue = Queue()
-        let dlc = try PackageFile(package().url, catalog: catalog())
+        let dlc = try PackageFile(package().url, catalog: catalog(), verifier: .unconfigured)
         let missing = try await inventory(sd: "", game: false)
         let installed = try await inventory(sd: "")
         func image(_ name: String) throws -> PackageFile {
             let url = dir.appendingPathComponent(name + ".xci")
             try Data([1]).write(to: url)
-            return try PackageFile(url)
+            return try PackageFile(url, verifier: .unconfigured)
         }
         let patch = try image("[0100000000000800][v1]")
         let game = try image("[0100000000000000][v0]")

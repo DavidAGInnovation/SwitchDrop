@@ -56,6 +56,8 @@ struct PackageFile: Identifiable {
     let content: DLCContent?
     let ticketlessCNMT: Bool
     let catalogRecord: DLCCatalog.Record?
+    let signature: SignatureCheck
+    private let headerDigest: SHA256.Digest?
     var catalogTitle: Title? {
         guard let content, let catalogRecord, catalogRecord.payloads == content.payloads else { return nil }
         return catalogRecord.title
@@ -76,6 +78,7 @@ struct PackageFile: Identifiable {
 
     enum Block {
         case conflict, ambiguous, unknown, unavailable, missing, invalidContent, inconsistent
+        case authenticity, unchecked
     }
 
     var requiredGame: UInt64? {
@@ -89,6 +92,11 @@ struct PackageFile: Identifiable {
     }
 
     func installBlock(using inventory: Inventory?) -> Block? {
+        switch signature {
+        case .failed: return .authenticity
+        case .unavailable: return .unchecked
+        default: break
+        }
         if conflictingID != nil { return .conflict }
         if catalogRecord != nil && catalogTitle == nil { return .invalidContent }
         if let content, let catalogTitle, inventory?.contradicts(content, title: catalogTitle) == true {
@@ -117,7 +125,7 @@ struct PackageFile: Identifiable {
 
     var name: String { url.lastPathComponent }
 
-    init(_ source: URL, catalog: DLCCatalog? = .bundled) throws {
+    init(_ source: URL, catalog: DLCCatalog? = .bundled, verifier: NCAVerifier = .local) throws {
         url = source.standardizedFileURL.resolvingSymlinksInPath()
         guard Self.extensions.contains(url.pathExtension.lowercased()),
               !url.lastPathComponent.contains(where: { $0.isNewline }) else {
@@ -136,7 +144,9 @@ struct PackageFile: Identifiable {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         if ["nsp", "nsz"].contains(url.pathExtension.lowercased()) {
-            let layout = try Self.pfs(file, size: length)
+            let layout = try Self.pfs(file, size: length, verifier: verifier)
+            signature = layout.signature
+            headerDigest = layout.headerDigest
             required = layout.required
             directoryIDs = layout.ids
             content = layout.content
@@ -149,6 +159,8 @@ struct PackageFile: Identifiable {
             content = nil
             catalogRecord = nil
             ticketlessCNMT = false
+            signature = .notApplicable
+            headerDigest = nil
         }
     }
 
@@ -162,8 +174,9 @@ struct PackageFile: Identifiable {
         // that preserve both file size and modification time.
         if ["nsp", "nsz"].contains(url.pathExtension.lowercased()) {
             try handle.seek(toOffset: 0)
-            let layout = try Self.pfs(handle, size: size)
+            let layout = try Self.pfs(handle, size: size, verifier: .unconfigured)
             guard layout.ids == directoryIDs, layout.required == required,
+                  layout.headerDigest == headerDigest,
                   layout.content == content, layout.ticketlessCNMT == ticketlessCNMT else {
                 throw Problem("\(name) changed. Remove it and add it again.")
             }
@@ -198,11 +211,13 @@ struct PackageFile: Identifiable {
         let ticketlessCNMT: Bool
         let metaID: String?
         let content: DLCContent?
+        let signature: SignatureCheck
+        let headerDigest: SHA256.Digest
     }
 
     // Only the table and the declared payloads are meaningful. Files can have
     // alignment gaps, including one between the string table and first payload.
-    private static func pfs(_ file: FileHandle, size: Int) throws -> Layout {
+    private static func pfs(_ file: FileHandle, size: Int, verifier: NCAVerifier) throws -> Layout {
         let invalid = Problem("The package has an invalid or incomplete PFS0 file table.")
         guard let h = try file.read(upToCount: 16), h.count == 16,
               h.prefix(4) == Data("PFS0".utf8) else { throw invalid }
@@ -216,6 +231,7 @@ struct PackageFile: Identifiable {
         var ids = Set<UInt64>()
         var archives = [Archive]()
         var metaID: String?
+        var headers = [(name: String, range: Range<Int>)]()
         for i in 0..<n {
             let at = 24 * i
             let offset = table.little(UInt64.self, at: at)
@@ -226,9 +242,11 @@ struct PackageFile: Identifiable {
             let begin = start + Int(offset)
             let range = begin..<(begin + Int(bytes))
             let index = 24 * n + name
-            let field = table[index..<min(index + 42, table.count)]
-            if let end = field.firstIndex(of: 0), end - index >= 36,
-               let entry = String(data: table[index..<end], encoding: .ascii)?.lowercased() {
+            let field = table[index..<min(index + 256, table.count)]
+            guard let end = field.firstIndex(of: 0) else { throw invalid }
+            let entry = String(decoding: table[index..<end], as: UTF8.self).lowercased()
+            if entry.hasSuffix(".nca") || entry.hasSuffix(".ncz") { headers.append((entry, range)) }
+            if end - index >= 36 {
                 if entry.wholeMatch(of: #/[a-f0-9]{32}\.(tik|cert)/#) != nil,
                    let id = UInt64(entry.prefix(16), radix: 16) {
                     ids.insert(id)
@@ -242,6 +260,23 @@ struct PackageFile: Identifiable {
             result.insert(integersIn: range)
         }
         guard result.count > start else { throw invalid }
+        // Check metadata first so a package with several failures reports the
+        // reason its identity cannot be trusted. NCZ retains the NCA header.
+        var digest = SHA256()
+        digest.update(data: h)
+        digest.update(data: table)
+        var signature = SignatureCheck.notApplicable
+        for header in headers.sorted(by: { $0.name.hasSuffix(".cnmt.nca") && !$1.name.hasSuffix(".cnmt.nca") }) {
+            try file.seek(toOffset: UInt64(header.range.lowerBound))
+            let length = min(header.range.count, 1024)
+            let bytes = try file.read(upToCount: length) ?? Data()
+            guard bytes.count == length else { throw invalid }
+            digest.update(data: bytes)
+            if case .failed = signature { continue }
+            let check = verifier.check(bytes, archive: header.name)
+            if case .unavailable = signature, check == .passed { continue }
+            signature = check
+        }
         let candidate = ids.isEmpty && metaID != nil
         var content: DLCContent?
         if candidate, archives.count == n, n <= 17, archives.allSatisfy({ !$0.range.isEmpty }),
@@ -251,15 +286,17 @@ struct PackageFile: Identifiable {
            try archives.allSatisfy({ try $0.meta || $0.matchesID(in: file) }) {
             content = identity
         }
-        return Layout(required: result, ids: ids, ticketlessCNMT: candidate, metaID: metaID, content: content)
+        return Layout(required: result, ids: ids, ticketlessCNMT: candidate, metaID: metaID, content: content,
+                      signature: signature, headerDigest: digest.finalize())
     }
 
     static func expand(_ urls: [URL], catalog: DLCCatalog? = .bundled) -> ([PackageFile], [String]) {
         var items: [PackageFile] = [], errors: [String] = []
+        let verifier = NCAVerifier.local
         var seen = Set<URL>()
         func add(_ url: URL) {
             do {
-                let item = try PackageFile(url, catalog: catalog)
+                let item = try PackageFile(url, catalog: catalog, verifier: verifier)
                 if seen.insert(item.url).inserted { items.append(item) }
             } catch { errors.append("\(url.lastPathComponent) — \(error.localizedDescription)") }
         }

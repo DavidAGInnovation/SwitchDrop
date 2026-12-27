@@ -163,7 +163,8 @@ struct MainWindow: View {
             }.width(87)
             TableColumn("Status") { item in
                 HStack(spacing: 6) {
-                    if q.checking || (q.sending && !item.finished && item.closed) {
+                    if (q.checking && item.block != .authenticity && item.block != .unchecked) ||
+                        (q.sending && !item.finished && item.closed) {
                         Image(systemName: "clock").foregroundStyle(.secondary)
                         Text(q.checking ? "Checking…" : "Awaiting check").font(.callout)
                     } else {
@@ -172,7 +173,7 @@ struct MainWindow: View {
                         Text(status.rawValue).font(.callout).lineLimit(1)
                     }
                 }.help(item.detail(waiting: waiting.contains(item.id)))
-            }.width(136)
+            }.width(165)
         }
         .contextMenu(forSelectionType: UUID.self) { ids in
             if !ids.isEmpty {
