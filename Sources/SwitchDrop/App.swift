@@ -62,7 +62,7 @@ struct MainWindow: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu("More", systemImage: "ellipsis") {
-                    Button("Check Inventory", systemImage: "arrow.triangle.2.circlepath") { Task { await q.verify() } }
+                    Button("Check Inventory", systemImage: "arrow.triangle.2.circlepath") { Task { _ = await q.verify() } }
                         .disabled(q.busy || q.entries.isEmpty || !Inventory.paired)
                     Divider()
                     Button("Remove Matches", systemImage: "checkmark.circle") { q.remove(q.matches) }
@@ -78,13 +78,13 @@ struct MainWindow: View {
         .alert("SwitchDrop", isPresented: Binding(get: { q.message != nil }, set: { if !$0 { q.message = nil } })) {
             Button("OK") { q.message = nil }
         } message: { Text(q.message ?? "") }
-        .alert("Install \(q.pending.count) \(q.pending.count == 1 ? "package" : "packages")?", isPresented: $q.confirm) {
+        .alert("Install \(q.eligible.count) \(q.eligible.count == 1 ? "package" : "packages")?", isPresented: $q.confirm) {
             Button("Cancel", role: .cancel) {}
-            Button("Install") { q.start() }.disabled(!q.canStart)
+            Button("Install") { Task { await q.start() } }.disabled(!q.canStart)
         } message: {
-            Text("Send the queued files to Sphaira on the USB-connected Switch. Keep its USB install screen open." +
+            Text("Make sure the paired Switch is the one connected by USB. Keep Sphaira’s USB install screen open." +
                  (q.matches.isEmpty ? "" : "\n\n\(q.matches.count) already match the paired inventory. Use Remove Matches to leave them out.") +
-                 (q.pending.contains { $0.file.conflictingID != nil } ? "\n\nSome package IDs differ from their filenames. Check the highlighted rows before continuing." : ""))
+                 (q.blocked > 0 ? "\n\nBlocked packages will stay in the list (\(q.blocked) excluded)." : ""))
         }
     }
 
@@ -220,8 +220,8 @@ struct MainWindow: View {
                 Label(q.inventoryError, systemImage: "wifi.exclamationmark")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            if !q.busy && q.conflicts > 0 {
-                Label("\(q.conflicts) ID \(q.conflicts == 1 ? "mismatch" : "mismatches"). Hover over a flagged row to compare IDs.",
+            if !q.busy && q.blocked > 0 {
+                Label("\(q.blocked) blocked. Hover over a flagged row for details.",
                       systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.orange)
             }
@@ -264,7 +264,7 @@ struct HelpSheet: View {
             step("3.circle.fill", "Add packages and install", "Drop files or folders here, or press ⌘O. Click Install and confirm. Check the Installed and Failed counts on your Switch before disconnecting.")
             Divider()
             Text("Switch Control").font(.headline)
-            Text("With an existing pairing, SwitchDrop compares filename IDs and versions with your paired Switch over Wi-Fi. Make sure it’s the USB console. Sent means all expected data was transferred. Sphaira may read only part of an installed package. Check any ID mismatch before installing.").foregroundStyle(.secondary)
+            Text("With an existing pairing, SwitchDrop compares filename IDs and versions with your paired Switch over Wi-Fi. Make sure it’s the USB console. Sent means all expected data was transferred. Sphaira may read only part of an installed package. SwitchDrop blocks conflicting IDs and requires an installed base game for DLC. After installing a game, use More → Check Inventory.").foregroundStyle(.secondary)
             HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }
         }.padding(26).frame(width: 464).fixedSize(horizontal: false, vertical: true)
     }

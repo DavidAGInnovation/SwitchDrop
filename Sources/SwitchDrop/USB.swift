@@ -84,9 +84,13 @@ struct Packet {
 struct Transfer {
     let wire: Wire
     let files: [PackageFile]
+    var inventory: Inventory? = nil
     let progress: (UUID, Int, Bool) -> Void
 
     func run() throws {
+        guard files.allSatisfy({ $0.installBlock(using: inventory) == nil }) else {
+            throw Problem("Blocked package in transfer. Check the game edition and package IDs.")
+        }
         let manifest = Data(files.map { $0.name + "\n" }.joined().utf8)
         guard !files.isEmpty, manifest.count <= 1024 * 1024 else { throw Problem("Choose a smaller batch of packages.") }
         guard Set(files.map(\.name)).count == files.count else { throw Problem("Remove or rename duplicate filenames before installing.") }

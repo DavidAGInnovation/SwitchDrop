@@ -16,8 +16,15 @@ struct Entry: Identifiable {
     var match: Bool? = nil
     var before: Bool? = nil
     var alternateMatch = false
+    private(set) var block: PackageFile.Block?
+
+    init(file: PackageFile) {
+        self.file = file
+        block = file.installBlock(using: nil)
+    }
 
     mutating func check(_ inventory: Inventory?) {
+        block = file.installBlock(using: inventory)
         alternateMatch = false
         match = nil
         guard let inventory, let title = file.title else { return }
@@ -32,6 +39,8 @@ struct Entry: Identifiable {
         case ready = "Queued", matched = "On Switch", active = "Sending", sent = "Sent"
         case verified = "Verified", existing = "Already present", partial = "Unverified"
         case conflict = "ID mismatch", previouslySeen = "Seen before"
+        case ambiguous = "Check IDs", unknown = "DLC ID unclear"
+        case unavailable = "Check games", missingGame = "No base game"
         case missing = "Check on Switch", untouched = "Not requested", stopped = "Interrupted"
         var symbol: String {
             switch self {
@@ -53,7 +62,16 @@ struct Entry: Identifiable {
     }
 
     var state: State {
-        if file.conflictingID != nil && (!submitted || finished) { return .conflict }
+        if !submitted, let block {
+            switch block {
+            case .conflict: return .conflict
+            case .ambiguous: return .ambiguous
+            case .unknown: return .unknown
+            case .unavailable: return .unavailable
+            case .missing: return .missingGame
+            }
+        }
+        if file.conflictingID != nil && finished { return .conflict }
         if !submitted { return match == true ? .matched : .ready }
         if !finished && !closed { return opened ? .active : .ready }
         if match == true { return before == true ? .existing : .verified }
@@ -78,7 +96,12 @@ struct Entry: Identifiable {
 
     var caption: String {
         let ext = file.url.pathExtension.uppercased()
-        guard let title = file.title else { return ext }
+        guard let title = file.title else {
+            if let id = file.directoryIDs.first, file.directoryIDs.count == 1 {
+                return String(format: "%@  ·  %016llX", ext, id)
+            }
+            return ext
+        }
         return String(format: "%@  ·  %016llX  ·  v%u", ext, title.id, title.version)
     }
 
@@ -88,6 +111,16 @@ struct Entry: Identifiable {
         if let other = file.conflictingID {
             lines.append(String(format: "Package directory ID %016llX differs from the filename.", other))
             if alternateMatch { lines.append("The alternate ID and version appear on the paired Switch.") }
+        }
+        if !submitted, let block {
+            switch block {
+            case .conflict: lines.append("Blocked because the package and filename disagree.")
+            case .ambiguous: lines.append("Blocked because the package lists multiple IDs including DLC. Use separate files.")
+            case .unknown: lines.append("Blocked because the DLC ID appears only in the filename.")
+            case .unavailable: lines.append("Couldn’t confirm the base game. Connect to Switch Control and check inventory.")
+            case .missing: lines.append("This edition is missing. Install the matching base game first, then check inventory.")
+            }
+            if let base = file.requiredGame { lines.append(String(format: "Required game ID %016llX", base)) }
         }
         if state == .previouslySeen { lines.append("Matched before transfer. Current installation unconfirmed.") }
         if state == .partial { lines.append("Sphaira read only part of the package. Installation unconfirmed.") }
@@ -123,9 +156,10 @@ struct Entry: Identifiable {
     private var acceptingProgress = false
     var busy: Bool { importing || checking || sending }
     var pending: [Entry] { entries.filter { !$0.submitted } }
-    var canStart: Bool { !busy && device == .sphaira && !pending.isEmpty }
-    var matches: Set<UUID> { Set(pending.filter { $0.match == true }.map(\.id)) }
-    var conflicts: Int { entries.filter { $0.file.conflictingID != nil }.count }
+    var eligible: [Entry] { pending.filter { $0.block == nil } }
+    var blocked: Int { pending.count - eligible.count }
+    var canStart: Bool { !busy && device == .sphaira && !eligible.isEmpty }
+    var matches: Set<UUID> { Set(eligible.filter { $0.match == true }.map(\.id)) }
     var summary: String {
         let n = entries.count
         return "\(n) \(n == 1 ? "package" : "packages")  ·  \(bytes(entries.reduce(0) { $0 + $1.file.size }))"
@@ -194,13 +228,14 @@ struct Entry: Identifiable {
         if entries.isEmpty { note = ""; inventoryError = ""; inventoryOK = false }
     }
 
-    func verify() async {
-        guard !busy, !entries.isEmpty else { return }
+    @discardableResult
+    func verify() async -> Inventory? {
+        guard !busy, !entries.isEmpty else { return nil }
         guard Inventory.paired else {
             inventoryError = ""
             inventoryOK = false
             for i in entries.indices { entries[i].check(nil) }
-            return
+            return nil
         }
         checking = true
         defer { checking = false }
@@ -212,6 +247,7 @@ struct Entry: Identifiable {
             inventoryError = inventory.warning
             released = inventory.usbReleased
             inventoryOK = true
+            return inventory
         } catch {
             for i in entries.indices { entries[i].check(nil) }
             inventoryOK = false
@@ -222,6 +258,7 @@ struct Entry: Identifiable {
             } else {
                 inventoryError = "Check Switch Control, Wi-Fi and Local Network access."
             }
+            return nil
         }
     }
 
@@ -230,9 +267,23 @@ struct Entry: Identifiable {
         worker?.cancel()
     }
 
-    func start() {
+    func start() async {
         guard canStart else { return }
-        let files = pending.map(\.file)
+        let confirmed = eligible.map(\.id)
+        // Recheck the installed edition after confirmation. Never silently add
+        // a previously blocked file or send a stale selection.
+        let inventory: Inventory?
+        if eligible.contains(where: { $0.file.requiredGame != nil }) {
+            inventory = await verify()
+            guard eligible.map(\.id) == confirmed else {
+                message = "The list of compatible DLC changed. Review the queue and confirm again. Nothing was sent."
+                return
+            }
+        } else {
+            inventory = nil
+        }
+        guard canStart else { return }
+        let files = eligible.map(\.file)
         guard Set(files.map(\.name)).count == files.count else {
             message = "Two files share a name. Remove or rename one before installing."
             return
@@ -240,14 +291,14 @@ struct Entry: Identifiable {
         sending = true
         acceptingProgress = true
         note = "Waiting for Sphaira…"
-        for i in entries.indices where !entries[i].submitted {
+        for i in entries.indices where !entries[i].submitted && entries[i].block == nil {
             entries[i].before = entries[i].match
             entries[i].match = nil
             entries[i].submitted = true
         }
         inventoryError = ""
         let task = Task.detached(priority: .userInitiated) { [self] in
-            let transfer = Transfer(wire: try USB(), files: files) { id, count, closed in
+            let transfer = Transfer(wire: try USB(), files: files, inventory: inventory) { id, count, closed in
                 DispatchQueue.main.async {
                     guard self.acceptingProgress, let i = self.entries.firstIndex(where: { $0.id == id }) else { return }
                     self.current = id

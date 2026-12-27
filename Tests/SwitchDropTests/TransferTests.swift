@@ -57,6 +57,106 @@ final class TransferTests: XCTestCase {
         XCTAssertEqual(item.state, .conflict)
     }
 
+    private func dlcFile(_ name: String, _ ids: [String]) throws -> PackageFile {
+        var data = Data("PFS0".utf8)
+        func word<T: FixedWidthInteger>(_ x: T) {
+            var value = x.littleEndian
+            withUnsafeBytes(of: &value) { data.append(contentsOf: $0) }
+        }
+        let names = ids.map { Data(($0 + "0000000000000000.tik\0").utf8) }
+        word(UInt32(names.count)); word(UInt32(names.reduce(0) { $0 + $1.count })); word(UInt32(0))
+        var offset: UInt32 = 0
+        for (i, entry) in names.enumerated() {
+            word(UInt64(i)); word(UInt64(1)); word(offset); word(UInt32(0))
+            offset += UInt32(entry.count)
+        }
+        for entry in names { data.append(entry) }
+        data.append(Data(count: names.count))
+        let url = dir.appendingPathComponent(name)
+        try data.write(to: url)
+        return try PackageFile(url)
+    }
+
+    private func games(_ ids: [String], complete: Bool = true) async throws -> Inventory {
+        let rows = ids.map { #"{"title_id":"\#($0)","base_version":7,"has_patch":false,"patch_version":0}"# }
+        return try await Inventory.collect { path in
+            guard path == "titles?cursor=0" else { throw Problem("Unavailable") }
+            return Data(#"{"complete":\#(complete),"next":-1,"titles":[\#(rows.joined(separator: ","))]}"#.utf8)
+        }
+    }
+
+    func testWrongEditionCannotReachUSB() async throws {
+        let inventory = try await games(["010051C0134F8000"])
+        for suffix in ["12", "14"] {
+            let other = "0100EF00134F50" + suffix
+            let wrongLabel = try dlcFile("DLC [010051C0134F90\(suffix)][v0].nsp", [other])
+            let exactLabel = try dlcFile("DLC [\(other)][v0].nsp", [other])
+            let renamed = try dlcFile("Renamed-\(suffix).nsz", [other.lowercased()])
+            XCTAssertEqual(wrongLabel.installBlock(using: inventory), .conflict)
+            for file in [exactLabel, renamed] {
+                XCTAssertEqual(file.requiredGame, 0x0100EF00134F4000)
+                XCTAssertEqual(file.installBlock(using: inventory), .missing)
+            }
+            for file in [wrongLabel, exactLabel, renamed] {
+                let wire = SimulatedSwitch([Packet(), Packet()])
+                XCTAssertThrowsError(try Transfer(wire: wire, files: [file], inventory: inventory) { _, _, _ in }.run())
+                XCTAssertTrue(wire.output.isEmpty)
+                XCTAssertEqual(wire.input.count, 2)
+            }
+        }
+    }
+
+    func testUnknownDLCAndUnavailableInventory() async throws {
+        let valid = try dlcFile("Extra.nsp", ["010051C0134F9012"])
+        let incomplete = try await games([], complete: false)
+        XCTAssertEqual(valid.installBlock(using: nil), .unavailable)
+        XCTAssertEqual(valid.installBlock(using: incomplete), .unavailable)
+        let inventory = try await games(["010051C0134F8000"])
+        XCTAssertNil(valid.installBlock(using: inventory))
+        let noID = try PackageFile(package("Extra [010051C0134F9012].nsp"))
+        XCTAssertEqual(noID.installBlock(using: inventory), .unknown)
+        let bundle = try dlcFile("Bundle.nsp", ["010051C0134F9012", "0100EF00134F5014"])
+        XCTAssertEqual(bundle.installBlock(using: inventory), .ambiguous)
+        var noGame = try await games([])
+        noGame.titles.insert(Title(id: 0x010051C0134F9012, version: 0))
+        XCTAssertEqual(valid.installBlock(using: noGame), .missing)
+        XCTAssertNil(PackageFile.dlcBase(0x010051C0134F8000))
+        XCTAssertNil(PackageFile.dlcBase(0x010051C0134F8800))
+    }
+
+    @MainActor
+    func testMixedQueueSendsOnlyEligibleFiles() async throws {
+        let queue = Queue()
+        queue.device = .sphaira
+        let inventory = try await games(["010051C0134F8000"])
+        let valid = try dlcFile("Good [010051C0134F9012][v0].nsp", ["010051C0134F9012"])
+        let wrong = try dlcFile("Other edition.nsp", ["0100EF00134F5012"])
+        let update = try PackageFile(package())
+        queue.entries = [Entry(file: wrong)]
+        queue.entries[0].check(inventory)
+        XCTAssertFalse(queue.canStart)
+        queue.entries.append(contentsOf: [Entry(file: valid), Entry(file: update)])
+        for i in queue.entries.indices { queue.entries[i].check(inventory) }
+        XCTAssertEqual(queue.blocked, 1)
+        XCTAssertTrue(queue.canStart)
+        let wire = SimulatedSwitch([Packet(), Packet()])
+        let batch = queue.eligible.map(\.file)
+        try Transfer(wire: wire, files: batch, inventory: inventory) { _, _, _ in }.run()
+        XCTAssertEqual(wire.output[1], Data("\(valid.name)\n\(update.name)\n".utf8))
+        let changed = try await games([])
+        XCTAssertThrowsError(try Transfer(wire: wire, files: batch, inventory: changed) { _, _, _ in }.run())
+        queue.entries[1].check(nil)
+        XCTAssertEqual(queue.eligible.map(\.id), [update.id])
+    }
+
+    func testDirectoryRecheckedOnOpen() throws {
+        let file = try dlcFile("Replaced.nsp", ["010051C0134F9012"])
+        let date = try XCTUnwrap(file.modified)
+        _ = try dlcFile(file.name, ["0100EF00134F5012"])
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.url.path)
+        XCTAssertThrowsError(try file.open())
+    }
+
     func testWireFormat() throws {
         XCTAssertEqual(Data("123456789".utf8).crc, 0xe3069283)
         var packet = Packet(1, 2, 3).encoded

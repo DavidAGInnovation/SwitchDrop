@@ -65,6 +65,8 @@ struct Inventory {
         .appendingPathComponent(".config/switch-control/identity-free/config.json")
     static var paired: Bool { FileManager.default.fileExists(atPath: profile.path) }
     var titles = Set<Title>()
+    // Only application rows count. A DLC or patch alone cannot satisfy this check.
+    private(set) var baseGames = Set<UInt64>()
     var usbReleased = false
     private(set) var incomplete = Set<Source>()
 
@@ -159,6 +161,9 @@ struct Inventory {
             do {
                 let listing = try await load(source, read: read)
                 result.titles.formUnion(listing.titles)
+                if source == .games {
+                    result.baseGames = listing.baseGames
+                }
                 if !listing.complete { result.incomplete.insert(source) }
                 readable = true
             } catch {
@@ -181,7 +186,8 @@ struct Inventory {
     }
 
     private static func load(_ source: Source, read: (String) async throws -> Data) async throws
-        -> (titles: Set<Title>, complete: Bool) {
+        -> (titles: Set<Title>, baseGames: Set<UInt64>, complete: Bool) {
+        var baseGames = Set<UInt64>()
         var titles = Set<Title>()
         var cursor = 0, snapshot: String?, total: Int?
         var complete = true
@@ -209,6 +215,7 @@ struct Inventory {
                 }
                 for game in games {
                     guard let base = UInt64(game.title_id, radix: 16), base <= .max - 0x800 else { throw invalid }
+                    baseGames.insert(base)
                     titles.insert(Title(id: base, version: game.base_version))
                     if game.has_patch { titles.insert(Title(id: base + 0x800, version: game.patch_version)) }
                 }
@@ -230,7 +237,7 @@ struct Inventory {
                     guard page.next == cursor + rows.count, page.next < count else { throw invalid }
                 }
             }
-            if page.next == -1 { return (titles, complete) }
+            if page.next == -1 { return (titles, baseGames, complete) }
             cursor = page.next
         }
     }

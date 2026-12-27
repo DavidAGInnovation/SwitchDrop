@@ -37,7 +37,41 @@ struct PackageFile: Identifiable {
     let modified: Date?
     let required: IndexSet
     let title: Title?
-    let conflictingID: UInt64?
+    let directoryIDs: Set<UInt64>
+    let filenameIDs: Set<UInt64>
+    var conflictingID: UInt64? {
+        guard directoryIDs.count == 1, let id = directoryIDs.first,
+              !filenameIDs.isEmpty, filenameIDs != [id] else { return nil }
+        return id
+    }
+
+    // DLC occupies the upper half of its parent application's 0x2000-ID range.
+    // Preserve the full parent ID, including any edition-specific bits.
+    static func dlcBase(_ id: UInt64) -> UInt64? {
+        guard id >> 48 == 0x0100, id & 0x1fff >= 0x1000 else { return nil }
+        return id & ~UInt64(0x1fff)
+    }
+
+    enum Block {
+        case conflict, ambiguous, unknown, unavailable, missing
+    }
+
+    var requiredGame: UInt64? {
+        guard directoryIDs.count == 1, let id = directoryIDs.first else { return nil }
+        return Self.dlcBase(id)
+    }
+
+    func installBlock(using inventory: Inventory?) -> Block? {
+        if conflictingID != nil { return .conflict }
+        let ids = directoryIDs.union(filenameIDs)
+        guard ids.contains(where: { Self.dlcBase($0) != nil }) else { return nil }
+        guard ids.count == 1 else { return .ambiguous }
+        guard let base = requiredGame else { return .unknown }
+        guard let inventory else { return .unavailable }
+        if inventory.baseGames.contains(base) { return nil }
+        return inventory.incomplete.contains(.games) ? .unavailable : .missing
+    }
+
     var name: String { url.lastPathComponent }
 
     init(_ source: URL) throws {
@@ -52,19 +86,20 @@ struct PackageFile: Identifiable {
         }
         size = length
         modified = info.contentModificationDate
-        title = Title(filename: url.lastPathComponent)
+        let name = url.lastPathComponent
+        title = Title(filename: name)
+        let tags = name.matches(of: #/(?i)(?:^|[^0-9a-f])(0100[0-9a-f]{12})(?=[^0-9a-f]|$)/#)
+        filenameIDs = Set(tags.compactMap { UInt64($0.1, radix: 16) })
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         if ["nsp", "nsz"].contains(url.pathExtension.lowercased()) {
             let layout = try Self.pfs(file, size: length)
             required = layout.required
-            if let title, layout.ids.count == 1, let id = layout.ids.first, id != title.id {
-                conflictingID = id
-            } else { conflictingID = nil }
+            directoryIDs = layout.ids
         } else {
             // Cartridge images may contain partitions the console never asks for.
             required = IndexSet(integersIn: 0..<length)
-            conflictingID = nil
+            directoryIDs = []
         }
     }
 
@@ -74,6 +109,16 @@ struct PackageFile: Identifiable {
         guard try handle.seekToEnd() == size, current.contentModificationDate == modified else {
             throw Problem("\(name) changed. Remove it and add it again.")
         }
+        // Recheck the same descriptor used for transfer, even for replacements
+        // that preserve both file size and modification time.
+        if ["nsp", "nsz"].contains(url.pathExtension.lowercased()) {
+            try handle.seek(toOffset: 0)
+            let layout = try Self.pfs(handle, size: size)
+            guard layout.ids == directoryIDs, layout.required == required else {
+                throw Problem("\(name) changed. Remove it and add it again.")
+            }
+        }
+        try handle.seek(toOffset: 0)
         return handle
     }
 
