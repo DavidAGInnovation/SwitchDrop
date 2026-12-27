@@ -40,7 +40,25 @@ private final class PinnedConnection: NSObject, URLSessionDelegate, URLSessionTa
     }
 }
 
+// Own the session for one inventory and its optional mid-transfer check.
+// The latter must use the same endpoint, token and certificate pin.
+private final class InventorySession: Sendable {
+    let session: URLSession
+    init(_ session: URLSession) { self.session = session }
+    deinit { session.invalidateAndCancel() }
+}
+
 struct Inventory {
+    typealias GameReader = @Sendable () async throws -> Set<UInt64>
+    private(set) var gameReader: GameReader?
+
+    func confirmingGames(_ games: Set<UInt64>) -> Inventory {
+        var result = self
+        result.baseGames = games
+        result.incomplete.remove(.games)
+        return result
+    }
+
     private struct Pair: Decodable {
         let hostname: String, port: Int, token_file: String, certificate_sha256: String
     }
@@ -153,9 +171,8 @@ struct Inventory {
         config.urlCredentialStorage = nil
         config.timeoutIntervalForRequest = 6
         config.timeoutIntervalForResource = 10
-        let session = URLSession(configuration: config, delegate: pin, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        return try await collect { path in
+        let owner = InventorySession(URLSession(configuration: config, delegate: pin, delegateQueue: nil))
+        let read: @Sendable (String) async throws -> Data = { path in
             try Task.checkCancellation()
             guard let url = URL(string: "https://\(address):\(pair.port)/\(path)"), url.host == address else {
                 throw Problem("Invalid Switch Control address.")
@@ -163,12 +180,19 @@ struct Inventory {
             var req = URLRequest(url: url)
             req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             req.setValue("application/json", forHTTPHeaderField: "Accept")
-            let (data, response) = try await session.data(for: req)
+            let (data, response) = try await owner.session.data(for: req)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else {
                 throw Problem("Switch Control couldn’t read the inventory.")
             }
             return data
         }
+        var result = try await collect(read: read)
+        result.gameReader = {
+            let listing = try await load(.games, read: read)
+            guard listing.complete else { throw Problem("The game list is incomplete.") }
+            return listing.baseGames
+        }
+        return result
     }
 
     static func collect(read: (String) async throws -> Data) async throws -> Inventory {
@@ -240,7 +264,7 @@ struct Inventory {
                     guard page.next == cursor + 16, !page.complete || scanned == 16 else { throw invalid }
                 }
                 for game in games {
-                    guard let base = UInt64(game.title_id, radix: 16), base <= .max - 0x800 else { throw invalid }
+                    guard game.title_id.count == 16, let base = UInt64(game.title_id, radix: 16), base <= .max - 0x800 else { throw invalid }
                     baseGames.insert(base)
                     titles.insert(Title(id: base, version: game.base_version))
                     if game.has_patch { titles.insert(Title(id: base + 0x800, version: game.patch_version)) }

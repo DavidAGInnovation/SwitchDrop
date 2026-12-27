@@ -8,7 +8,7 @@ A native macOS app for sending games, updates and DLC to Sphaira over USB. Built
 2. Connect a USB data cable. **USB connected** means the expected interface is present. SwitchDrop waits for your confirmation before claiming it and checking for Sphaira’s greeting.
 3. Drop NSP, NSZ, XCI or XCZ files or folders into SwitchDrop, or use **⌘O**. Folders are searched recursively. Review the list and use Delete to remove selected rows. Removing rows leaves your files and installed titles untouched.
 4. If you have paired Switch Control, confirm the paired console is also the USB console. **Remove Matches** omits queued files whose ID and version match the inventory. No matches are removed automatically.
-5. Click **Install…** and confirm. Keep Sphaira open until the session ends. Check **Installed** and **Failed** on the Switch. **⌘.** cancels a transfer. Cancelling leaves completed installations in place.
+5. Click **Install…** and confirm once for the whole batch, including DLC marked **After game**. Keep Sphaira’s USB tab open and Wi-Fi connected until the session ends. Check **Installed** and **Failed** on the Switch. **⌘.** cancels a transfer. Cancelling leaves completed installations in place.
 
 ## DLC edition checks
 
@@ -16,13 +16,15 @@ SwitchDrop automatically checks DLC against the installed base games on the pair
 
 ### Add a game, update and DLC together
 
-Drop all three into the same queue. SwitchDrop lists recognizable base games first in the USB manifest, then updates, then eligible DLC. You can review the queue in its original order.
+Drop all three into the queue in any order. If the paired Switch has a complete game list and the matching base game is queued but missing, its DLC shows **After game**. The confirmation includes these packages and shows how many will wait. Check that the paired Switch is the one connected by USB.
 
-- **New game.** If the matching game is queued, its DLC shows **After game**. Confirm the game and update first. SwitchDrop keeps the DLC in the queue and checks the paired inventory when the session ends. Check **Installed** and **Failed** in Sphaira. Once the game is confirmed, reopen the USB tab if it says **Finished** and click **Install…** again for the remaining DLC.
-- **Game already installed.** The update and compatible DLC can go in the same batch. Use **Remove Matches** first if you want to omit installed versions.
-- **Game missing or installation failed.** The DLC stays blocked. Use **More → Check Inventory** after installing the correct edition. An update alone cannot satisfy this check.
+1. Click **Install…** and confirm once. SwitchDrop sends one file list to Sphaira. Recognizable games come first, followed by updates, DLC for installed games and finally the waiting DLC.
+2. When Sphaira asks to open the first waiting DLC, SwitchDrop checks that Sphaira has closed the earlier packages. It then reads a fresh game list over Wi-Fi from the same paired console.
+3. SwitchDrop automatically sends waiting DLC only for exact base game IDs in that list. Leave the USB tab open. You don’t need to approve a second batch. Check **Installed** and **Failed** in Sphaira when it finishes.
 
-A recognizable game ID in the queue is only a scheduling hint. A filename or a completed USB read cannot prove that the game installed. Check the update result separately because a DLC may require a newer game version.
+A queued game ID determines the order. Only the installed game list can release DLC. An update alone cannot qualify, and a game with the same name from another edition won’t match. Check the update result separately if the DLC requires a newer version.
+
+**If verification stops**, unopened waiting DLC stays in the queue. SwitchDrop stops if the required game is absent, the fresh list is incomplete, the connection fails or the check exceeds two seconds. This leaves time to reply within Sphaira’s three-second USB timeout. Check the console and choose **More → Check Inventory**. If needed, reopen the USB tab and start a new batch for the remaining files. SwitchDrop never automatically resends a batch.
 
 ### Packages without tickets or certificates
 
@@ -35,7 +37,7 @@ Both methods require an exact base game match before transfer. SwitchDrop blocks
 
 ### Review blocked packages
 
-The confirmation counts only eligible packages. Blocked rows stay in the queue. Hover over one to see the reason and the required game ID when available.
+The confirmation excludes blocked packages. They stay in the queue. Hover over one to see the reason and the required game ID when available.
 
 - **Invalid package** means the archives failed validation against a recognized metadata ID. **ID conflict** means the catalog and Switch disagree. Check the original package and edition before proceeding.
 - **ID mismatch** means the filename disagrees with the package. Check the original file and edition.
@@ -43,7 +45,7 @@ The confirmation counts only eligible packages. Blocked rows stay in the queue. 
 - **Check games** means the paired Switch could not confirm the game. Check Wi-Fi and refresh the inventory.
 - **Check IDs** or **DLC ID unclear** means the IDs are ambiguous or the DLC could not be identified independently of its filename. Check the package and paired inventory.
 
-When you confirm a batch with DLC, SwitchDrop refreshes the inventory. If the eligible list or a CNMT identification changes, it stops before sending any files. Make sure the paired Switch is the one connected by USB. The USB interface does not independently confirm the console’s identity.
+When you confirm a batch with DLC, SwitchDrop refreshes the inventory. If the approved package list, waiting game IDs or a CNMT identification changes, it stops before sending any files. Make sure the paired Switch is the one connected by USB. The USB interface does not independently confirm the console’s identity.
 
 This check covers identifiable DLC. It cannot detect every mislabelled package or inspect the contents of XCI/XCZ images. It does not authenticate package contents, check ownership or guarantee that a game update is recent enough to use the DLC.
 
@@ -58,7 +60,7 @@ This check covers identifiable DLC. It cannot detect every mislabelled package o
 
 With an existing local Switch Control profile at `~/.config/switch-control/identity-free/config.json`, SwitchDrop reads the paired device’s USB status, titles and DLC over HTTPS. The configured local hostname and pinned certificate identify the console. The app reads the existing token file and keeps the inventory in memory. It never writes to the Switch Control API.
 
-SwitchDrop checks the paired console automatically when you add packages and after a transfer. Choose **More → Check Inventory** to refresh the results manually. Games and updates can still transfer offline. Identified DLC stays blocked until its base game is confirmed.
+SwitchDrop checks the paired console when you add packages, before sending a batch with DLC and after a transfer. For **After game** packages it also checks the game list during the transfer. Choose **More → Check Inventory** to refresh the results manually. Games and updates can still transfer offline. Identified DLC stays blocked until its base game is confirmed.
 
 For filename matching, include one pair such as `[0100000011D90800][v393216]`. The app checks numeric base, patch and complete DLC records. An incomplete list of games can still provide exact matches. SwitchDrop checks SD card and internal DLC independently and accepts each storage only after all pages agree. A missing entry in an incomplete list is inconclusive. For discovery, keep both devices on the same local network and allow SwitchDrop local network access in macOS if prompted.
 
@@ -81,6 +83,14 @@ open .build/SwitchDrop.app
 swift test
 ```
 
-Set `LIBUSB_PREFIX="$(brew --prefix libusb)"` for direct SwiftPM builds outside the default Apple silicon Homebrew path. To run the optional read-only test with an existing paired Switch, use `SWITCHDROP_CHECK="/path/to/packages" swift test`. This probes USB descriptors, reads packages and queries the inventory. To assert a CNMT match for a single file, also set `SWITCHDROP_EXPECT_CNMT` to its uppercase 16-digit title ID. Tests simulate a first-time catalog match, conflicting metadata and staged game, update and DLC batches. Protocol tests use a simulated Switch. No test sends packages to hardware.
+Set `LIBUSB_PREFIX="$(brew --prefix libusb)"` for direct SwiftPM builds outside the default Apple silicon Homebrew path. To run the optional read-only test with an existing paired Switch, use `SWITCHDROP_CHECK="/path/to/packages" swift test`. This probes USB descriptors, reads packages and queries the inventory. To assert a CNMT match for a single file, also set `SWITCHDROP_EXPECT_CNMT` to its uppercase 16-digit title ID. The default tests simulate file requests, including a game, update and multiple DLC packages in one session, wrong editions, timeouts and cancellation.
+
+To test the live USB handshake and mid-session game check, open Sphaira’s **USB** tab and wait for the file list. Point the test at one identified DLC whose base game is installed on the paired Switch.
+
+```sh
+SWITCHDROP_EMPTY_SESSION=1 SWITCHDROP_CHECK="/path/to/installed-dlc.nsp" swift test
+```
+
+The test removes the base game only from its in-memory starting inventory. It simulates file requests while checking the actual game list over Wi-Fi. The real USB session receives an empty file list and ends with zero packages. Reopen the USB tab before the next transfer.
 
 The USB implementation follows [Sphaira](https://github.com/NaGaa95/sphaira/tree/1.1.6). [libusb](https://libusb.info/) is dynamically linked under LGPL 2.1 or later. The source and rebuild instructions here allow a compatible replacement library.

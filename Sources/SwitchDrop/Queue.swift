@@ -72,6 +72,7 @@ struct Entry: Identifiable {
     }
 
     var state: State {
+        if submitted && !opened && !finished && block == .missing { return .waiting }
         if !submitted, let block {
             switch block {
             case .invalidContent: return .invalid
@@ -121,7 +122,7 @@ struct Entry: Identifiable {
         return String(format: "%@  ·  %016llX  ·  v%u", ext, title.id, title.version)
     }
 
-    var detail: String {
+    func detail(waiting: Bool) -> String {
         var lines = [file.name, "\(bytes(file.required.count)) of package data"]
         if opened { lines.append("\(bytes(covered)) requested and sent") }
         if file.catalogTitle != nil {
@@ -141,7 +142,10 @@ struct Entry: Identifiable {
             case .ambiguous: lines.append("Blocked because the package lists multiple IDs including DLC. Use separate files.")
             case .unknown: lines.append("Couldn’t confirm the DLC ID. Check the package and refresh the paired Switch inventory.")
             case .unavailable: lines.append("Couldn’t confirm the base game. Connect to Switch Control and check inventory.")
-            case .missing: lines.append("This edition is missing. Install the matching base game first, then check inventory.")
+            case .missing:
+                lines.append(waiting
+                    ? "Included in this batch. SwitchDrop will send this DLC once the paired Switch confirms the matching game."
+                    : "This edition is missing. Install the matching base game first, then check inventory.")
             }
             if let base = requiredGame { lines.append(String(format: "Required game ID %016llX", base)) }
         }
@@ -152,6 +156,14 @@ struct Entry: Identifiable {
         if submitted && match != true { lines.append("Check Installed and Failed in Sphaira.") }
         return lines.joined(separator: "\n")
     }
+}
+
+// Bind the user's confirmation to this exact ordered set, including which
+// files need an installed game before their first byte can be sent.
+struct InstallPlan: Equatable {
+    let ids: [UUID]
+    let identities: [Title?]
+    let waiting: [UUID: UInt64]
 }
 
 @MainActor final class Queue: ObservableObject {
@@ -165,6 +177,13 @@ struct Entry: Identifiable {
     @Published var message: String?
     @Published var help = false
     @Published var confirm = false
+    private var reviewed: InstallPlan?
+
+    func requestConfirmation() {
+        guard canStart else { return }
+        reviewed = plan
+        confirm = true
+    }
     @Published var note = ""
     @Published var current: UUID?
     @Published var inventoryError = ""
@@ -189,7 +208,7 @@ struct Entry: Identifiable {
             return id
         })
         return Set(pending.compactMap { row in
-            guard row.block == .missing || row.block == .unavailable,
+            guard row.block == .missing,
                   let base = row.requiredGame, bases.contains(base) else { return nil }
             return row.id
         })
@@ -197,11 +216,22 @@ struct Entry: Identifiable {
     var blocked: Int { pending.count - eligible.count - waitingIDs.count }
     var waitingMessage: String {
         let count = waitingIDs.count
-        return count == 0 ? "" : "\(count) DLC waiting for the game. Confirm a second batch after the inventory check."
+        guard count > 0 else { return "" }
+        let packages = count == 1 ? "1 DLC package" : "\(count) DLC packages"
+        return "SwitchDrop will send \(packages) automatically once Switch Control confirms the matching game."
     }
+    var plan: InstallPlan {
+        let waiting = waitingIDs
+        let conditional = pending.filter { waiting.contains($0.id) }
+        let rows = eligible.sorted { $0.installOrder < $1.installOrder } + conditional
+        var parents = [UUID: UInt64]()
+        for row in conditional { parents[row.id] = row.requiredGame }
+        return InstallPlan(ids: rows.map(\.id), identities: rows.map(\.cnmtTitle), waiting: parents)
+    }
+
     var batch: [PackageFile] {
-        // Stable ordering, even if Finder provided the DLC or patch first.
-        eligible.sorted { $0.installOrder < $1.installOrder }.map(\.file)
+        let byID = Dictionary(uniqueKeysWithValues: pending.map { ($0.id, $0.file) })
+        return plan.ids.compactMap { byID[$0] }
     }
     var canStart: Bool { !busy && device == .sphaira && !eligible.isEmpty }
     var matches: Set<UUID> { Set(eligible.filter { $0.match == true }.map(\.id)) }
@@ -313,23 +343,18 @@ struct Entry: Identifiable {
     }
 
     func start() async {
-        guard canStart else { return }
-        let confirmed = eligible.map(\.id)
-        let identities = eligible.map(\.cnmtTitle)
-        // Recheck the installed edition after confirmation. Never silently add
-        // a previously blocked file or send a stale selection.
+        guard canStart, let approved = reviewed else { return }
+        reviewed = nil
+        let changed = "The compatible packages changed. Review the queue and confirm again. Nothing was sent."
+        guard approved == plan else { message = changed; return }
         let inventory: Inventory?
-        if eligible.contains(where: { $0.requiredGame != nil }) {
+        if !approved.waiting.isEmpty || eligible.contains(where: { $0.requiredGame != nil }) {
             inventory = await verify()
-            guard eligible.map(\.id) == confirmed, eligible.map(\.cnmtTitle) == identities else {
-                message = "The list of compatible DLC changed. Review the queue and confirm again. Nothing was sent."
-                return
-            }
+            guard approved == plan else { message = changed; return }
         } else {
             inventory = nil
         }
         guard canStart else { return }
-        let waiting = waitingIDs
         let files = batch
         guard Set(files.map(\.name)).count == files.count else {
             message = "Two files share a name. Remove or rename one before installing."
@@ -338,14 +363,23 @@ struct Entry: Identifiable {
         sending = true
         acceptingProgress = true
         note = "Waiting for Sphaira…"
-        for i in entries.indices where !entries[i].submitted && entries[i].block == nil {
+        let included = Set(approved.ids)
+        for i in entries.indices where included.contains(entries[i].id) {
             entries[i].before = entries[i].match
             entries[i].match = nil
             entries[i].submitted = true
         }
         inventoryError = ""
         let task = Task.detached(priority: .userInitiated) { [self] in
-            let transfer = Transfer(wire: try USB(), files: files, inventory: inventory) { id, count, closed in
+            let check = inventory?.gameReader.map { GameCheck(read: $0) }
+            let transfer = Transfer(wire: try USB(), files: files, inventory: inventory,
+                                    waiting: approved.waiting, gameCheck: check, onCheck: {
+                DispatchQueue.main.async {
+                    guard self.acceptingProgress else { return }
+                    self.current = nil
+                    self.note = "Verifying installed games…"
+                }
+            }) { id, count, closed in
                 DispatchQueue.main.async {
                     guard self.acceptingProgress, let i = self.entries.firstIndex(where: { $0.id == id }) else { return }
                     self.current = id
@@ -355,35 +389,45 @@ struct Entry: Identifiable {
                     self.note = closed ? "Waiting for Sphaira…" : "Sending package"
                 }
             }
-            try transfer.run()
+            try await transfer.run()
         }
         worker = task
         Task {
-            do {
-                try await task.value
-                note = "Session ended. Check Installed and Failed in Sphaira."
-            } catch is CancellationError {
-                note = "Cancelled. Check the Switch before starting again."
-            } catch {
-                note = "Session stopped."
-                message = error.localizedDescription
-            }
-            acceptingProgress = false
-            let hadRequests = current != nil
-            for i in entries.indices where entries[i].submitted && !entries[i].finished {
-                if hadRequests { entries[i].finished = true }
-                else { entries[i].submitted = false; entries[i].match = entries[i].before }
-            }
-            current = nil
-            worker = nil
-            sending = false
-            stopping = false
-            if hadRequests {
-                await verify()
-                if eligible.contains(where: { waiting.contains($0.id) }) {
-                    note = "Game confirmed. Reopen Sphaira’s USB tab and confirm the remaining DLC."
+            let result = await task.result
+            // Finish on the same serial queue as the OPEN/CLOSE callbacks.
+            DispatchQueue.main.async { [self] in
+                switch result {
+                case .success:
+                    note = "Session ended. Check Installed and Failed in Sphaira."
+                case .failure(is CancellationError):
+                    note = "Cancelled. Check the Switch before starting again."
+                case .failure(let error):
+                    note = "Session stopped."
+                    message = error.localizedDescription
                 }
+                if finishBatch(approved) { Task { await verify() } }
             }
         }
+    }
+
+    @discardableResult
+    func finishBatch(_ approved: InstallPlan) -> Bool {
+        acceptingProgress = false
+        // The progress display clears the current file during game verification.
+        // Keep completed work out of the next batch even if that check fails.
+        let hadRequests = entries.contains { $0.submitted && !$0.finished && $0.opened }
+        for i in entries.indices where entries[i].submitted && !entries[i].finished {
+            if hadRequests && (entries[i].opened || approved.waiting[entries[i].id] == nil) {
+                entries[i].finished = true
+            } else {
+                entries[i].submitted = false
+                entries[i].match = entries[i].before
+            }
+        }
+        current = nil
+        worker = nil
+        sending = false
+        stopping = false
+        return hadRequests
     }
 }

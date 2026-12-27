@@ -108,12 +108,12 @@ final class CNMTTests: XCTestCase {
         for db in [nil, removed, wrongEdition] {
             let wire = SimulatedSwitch([Packet(), Packet()])
             let transfer = Transfer(wire: wire, files: [file], inventory: db) { _, _, _ in }
-            XCTAssertThrowsError(try transfer.run())
+            await assertTransferFails { try await transfer.run() }
             XCTAssertTrue(wire.output.isEmpty)
             XCTAssertEqual(wire.input.count, 2)
         }
         let wire = SimulatedSwitch([Packet(), Packet()])
-        try Transfer(wire: wire, files: [file], inventory: installed) { _, _, _ in }.run()
+        try await Transfer(wire: wire, files: [file], inventory: installed) { _, _, _ in }.run()
         XCTAssertEqual(wire.output[1], Data("\(file.name)\n".utf8))
     }
 
@@ -170,7 +170,7 @@ extension CNMTTests {
         XCTAssertEqual(item.state, .ready)
         XCTAssertTrue(item.caption.contains("CNMT catalog"))
         let wire = SimulatedSwitch([Packet(), Packet()])
-        try Transfer(wire: wire, files: [file], inventory: fresh) { _, _, _ in }.run()
+        try await Transfer(wire: wire, files: [file], inventory: fresh) { _, _, _ in }.run()
         XCTAssertEqual(wire.output[1], Data("No label.nsp\n".utf8))
         item.check(try await inventory())
         XCTAssertEqual(item.state, .matched)
@@ -199,13 +199,13 @@ extension CNMTTests {
         XCTAssertEqual(corrupt.installBlock(using: db), .invalidContent)
         for (blocked, inventory) in [(file, other), (wrong, db), (corrupt, db)] {
             let wire = SimulatedSwitch([Packet()])
-            XCTAssertThrowsError(try Transfer(wire: wire, files: [blocked], inventory: inventory) { _, _, _ in }.run())
+            await assertTransferFails { try await Transfer(wire: wire, files: [blocked], inventory: inventory) { _, _, _ in }.run() }
             XCTAssertTrue(wire.output.isEmpty)
         }
     }
 
     @MainActor
-    func testMixedQueueRequiresConfirmedEditionBeforeSecondBatch() async throws {
+    func testSinglePlanIncludesOnlyMatchingDeferredDLC() async throws {
         let queue = Queue()
         let dlc = try PackageFile(package().url, catalog: catalog())
         let missing = try await inventory(sd: "", game: false)
@@ -225,9 +225,12 @@ extension CNMTTests {
         queue.entries[2] = Entry(file: game)
         XCTAssertEqual(queue.waitingIDs, [dlc.id])
         XCTAssertEqual(queue.blocked, 0)
-        XCTAssertEqual(queue.batch.map(\.id), [game.id, patch.id])
+        XCTAssertEqual(queue.batch.map(\.id), [game.id, patch.id, dlc.id])
+        let approval = queue.plan
+        XCTAssertEqual(approval.waiting, [dlc.id: 0x0100000000000000])
         queue.entries[0].check(installed)
         XCTAssertEqual(queue.batch.map(\.id), [game.id, patch.id, dlc.id])
+        XCTAssertNotEqual(queue.plan, approval)
         queue.entries[1].submitted = true
         queue.entries[2].submitted = true
         queue.entries[0].check(missing)

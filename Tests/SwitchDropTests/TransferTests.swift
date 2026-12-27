@@ -1,6 +1,14 @@
 import XCTest
 @testable import SwitchDrop
 
+func assertTransferFails(file: StaticString = #filePath, line: UInt = #line,
+                         _ action: () async throws -> Void) async {
+    do {
+        try await action()
+        XCTFail("Expected transfer rejection", file: file, line: line)
+    } catch {}
+}
+
 final class SimulatedSwitch: Wire {
     var input: [Data]
     var output: [Data] = []
@@ -99,7 +107,7 @@ final class TransferTests: XCTestCase {
             }
             for file in [wrongLabel, exactLabel, renamed] {
                 let wire = SimulatedSwitch([Packet(), Packet()])
-                XCTAssertThrowsError(try Transfer(wire: wire, files: [file], inventory: inventory) { _, _, _ in }.run())
+                await assertTransferFails { try await Transfer(wire: wire, files: [file], inventory: inventory) { _, _, _ in }.run() }
                 XCTAssertTrue(wire.output.isEmpty)
                 XCTAssertEqual(wire.input.count, 2)
             }
@@ -141,10 +149,10 @@ final class TransferTests: XCTestCase {
         XCTAssertTrue(queue.canStart)
         let wire = SimulatedSwitch([Packet(), Packet()])
         let batch = queue.eligible.map(\.file)
-        try Transfer(wire: wire, files: batch, inventory: inventory) { _, _, _ in }.run()
+        try await Transfer(wire: wire, files: batch, inventory: inventory) { _, _, _ in }.run()
         XCTAssertEqual(wire.output[1], Data("\(valid.name)\n\(update.name)\n".utf8))
         let changed = try await games([])
-        XCTAssertThrowsError(try Transfer(wire: wire, files: batch, inventory: changed) { _, _, _ in }.run())
+        await assertTransferFails { try await Transfer(wire: wire, files: batch, inventory: changed) { _, _, _ in }.run() }
         queue.entries[1].check(nil)
         XCTAssertEqual(queue.eligible.map(\.id), [update.id])
     }
@@ -168,13 +176,13 @@ final class TransferTests: XCTestCase {
         XCTAssertThrowsError(try Packet(data: Data()))
     }
 
-    func testPaddedTransfer() throws {
+    func testPaddedTransfer() async throws {
         let file = try PackageFile(package())
         XCTAssertEqual(file.size, 153536)
         XCTAssertEqual(file.required.count, 121040)
         let device = SimulatedSwitch([Packet(), Packet(1), Packet(0, 32768, 120768), Packet(0, 0, 272), Packet(), Packet()])
         var events: [Int] = []
-        try Transfer(wire: device, files: [file]) { _, n, closed in if closed { events.append(n) } }.run()
+        try await Transfer(wire: device, files: [file]) { _, n, closed in if closed { events.append(n) } }.run()
         XCTAssertEqual(events, [121040])
         XCTAssertEqual(device.output[1], Data((file.name + "\n").utf8))
         XCTAssertEqual(try Packet(data: device.output[2]).c, 153536)
@@ -185,21 +193,21 @@ final class TransferTests: XCTestCase {
         XCTAssertTrue(device.input.isEmpty)
     }
 
-    func testReopenedAndOverlappingRequests() throws {
+    func testReopenedAndOverlappingRequests() async throws {
         let file = try PackageFile(package())
         let device = SimulatedSwitch([Packet(), Packet(1), Packet(0, 0, 33000), Packet(),
                                       Packet(1), Packet(0, 32768, 1000), Packet(0, 32768, 1000), Packet(), Packet()])
         var events: [Int] = []
-        try Transfer(wire: device, files: [file]) { _, n, closed in if closed { events.append(n) } }.run()
+        try await Transfer(wire: device, files: [file]) { _, n, closed in if closed { events.append(n) } }.run()
         XCTAssertEqual(events, [504,1272])
     }
 
-    func testBadCommandsAndDisconnect() throws {
+    func testBadCommandsAndDisconnect() async throws {
         let file = try PackageFile(package())
         for script in [[Packet(1)], [Packet(), Packet(1, 7)], [Packet(), Packet(1), Packet(0, .max, 1)],
                        [Packet(), Packet(1), Packet(0, 0, .max)], [Packet(), Packet(1)]] {
             let device = SimulatedSwitch(script)
-            XCTAssertThrowsError(try Transfer(wire: device, files: [file]) { _, _, _ in }.run())
+            await assertTransferFails { try await Transfer(wire: device, files: [file]) { _, _, _ in }.run() }
         }
     }
 
@@ -208,7 +216,7 @@ final class TransferTests: XCTestCase {
         let device = SimulatedSwitch([Packet()])
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            try Transfer(wire: device, files: [file]) { _, _, _ in }.run()
+            try await Transfer(wire: device, files: [file]) { _, _, _ in }.run()
         }
         do { try await task.value; XCTFail("Expected cancellation") }
         catch is CancellationError {}
@@ -252,7 +260,7 @@ final class TransferTests: XCTestCase {
         XCTAssertEqual(row.state, .missing)
     }
 
-    func testLargeCartridgeSizeAndOffset() throws {
+    func testLargeCartridgeSizeAndOffset() async throws {
         let url = dir.appendingPathComponent("Cart.xci")
         try Data().write(to: url)
         let handle = try FileHandle(forWritingTo: url)
@@ -260,7 +268,7 @@ final class TransferTests: XCTestCase {
         try handle.close()
         let file = try PackageFile(url)
         let device = SimulatedSwitch([Packet(), Packet(1), Packet(1, 0, 32), Packet(), Packet()])
-        try Transfer(wire: device, files: [file]) { _, _, _ in }.run()
+        try await Transfer(wire: device, files: [file]) { _, _, _ in }.run()
         let size = try Packet(data: device.output[2])
         XCTAssertEqual(size.b, 1)
         XCTAssertEqual(size.c, 32)

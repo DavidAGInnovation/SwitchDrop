@@ -15,7 +15,7 @@ import AppKit
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Add Packages…", action: queue.choose).keyboardShortcut("o").disabled(queue.busy)
-                Button("Install…") { queue.confirm = true }.keyboardShortcut(.return).disabled(!queue.canStart)
+                Button("Install…") { queue.requestConfirmation() }.keyboardShortcut(.return).disabled(!queue.canStart)
                 Button("Cancel Transfer", action: queue.cancel).keyboardShortcut(".").disabled(!queue.sending)
             }
             CommandGroup(replacing: .help) {
@@ -78,7 +78,7 @@ struct MainWindow: View {
         .alert("SwitchDrop", isPresented: Binding(get: { q.message != nil }, set: { if !$0 { q.message = nil } })) {
             Button("OK") { q.message = nil }
         } message: { Text(q.message ?? "") }
-        .alert("Install \(q.eligible.count) \(q.eligible.count == 1 ? "package" : "packages")?", isPresented: $q.confirm) {
+        .alert("Install \(q.plan.ids.count) \(q.plan.ids.count == 1 ? "package" : "packages")?", isPresented: $q.confirm) {
             Button("Cancel", role: .cancel) {}
             Button("Install") { Task { await q.start() } }.disabled(!q.canStart)
         } message: {
@@ -147,7 +147,7 @@ struct MainWindow: View {
                         Text(item.displayName).lineLimit(1).truncationMode(.middle)
                         Text(item.caption).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
-                }.frame(height: 43).help(item.detail)
+                }.frame(height: 43).help(item.detail(waiting: waiting.contains(item.id)))
             }.width(min: 200, ideal: 430)
             TableColumn("Size") { item in
                 Text(bytes(item.file.size)).monospacedDigit().foregroundStyle(.secondary)
@@ -162,7 +162,7 @@ struct MainWindow: View {
                         Image(systemName: status.symbol).foregroundStyle(status.color)
                         Text(status.rawValue).font(.callout).lineLimit(1)
                     }
-                }.help(item.detail)
+                }.help(item.detail(waiting: waiting.contains(item.id)))
             }.width(136)
         }
         .contextMenu(forSelectionType: UUID.self) { ids in
@@ -214,7 +214,7 @@ struct MainWindow: View {
                         Button("Clear List") { q.remove(Set(q.entries.map(\.id))) }.disabled(q.busy)
                     }
                     if !q.pending.isEmpty {
-                        Button("Install…") { q.confirm = true }
+                        Button("Install…") { q.requestConfirmation() }
                             .buttonStyle(.borderedProminent).controlSize(.large).disabled(!q.canStart)
                     }
                 }
@@ -270,7 +270,7 @@ struct HelpSheet: View {
             step("3.circle.fill", "Add packages and install", "Drop files or folders here, or press ⌘O. Click Install and confirm. Check the Installed and Failed counts on your Switch before disconnecting.")
             Divider()
             Text("Switch Control").font(.headline)
-            Text("Make sure the paired Switch is the USB console. SwitchDrop identifies ticketless DLC using the bundled catalog or paired inventory. On Switch means the ID and version match the inventory. Sent confirms transfer only. If you add a new game with DLC, the DLC waits until the game is confirmed. Reopen the USB tab and confirm the next batch.").foregroundStyle(.secondary)
+            Text("Make sure the paired Switch is the USB console. SwitchDrop identifies ticketless DLC using the bundled catalog or paired inventory. On Switch means the ID and version match the inventory. Sent confirms transfer only. Confirm a mixed batch once. After the game and updates, SwitchDrop checks the exact game edition before sending waiting DLC automatically. Keep Wi-Fi and the USB tab open.").foregroundStyle(.secondary)
             if let catalog = DLCCatalog.bundled {
                 Text("Offline DLC catalog · \(catalog.count.formatted()) entries · TitleDB").font(.caption).foregroundStyle(.secondary)
             } else {
