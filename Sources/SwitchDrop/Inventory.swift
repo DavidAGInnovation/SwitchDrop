@@ -52,13 +52,6 @@ struct Inventory {
     typealias GameReader = @Sendable () async throws -> Set<UInt64>
     private(set) var gameReader: GameReader?
 
-    // Display snapshots must not keep the paired transfer session alive.
-    var displaySnapshot: Inventory {
-        var copy = self
-        copy.gameReader = nil
-        return copy
-    }
-
     func confirmingGames(_ games: Set<UInt64>) -> Inventory {
         var result = self
         result.baseGames = games

@@ -246,6 +246,21 @@ extension CNMTTests {
 }
 
 extension CNMTTests {
+    @MainActor
+    func testCatalogScopeFollowsOnlyTheQueue() async throws {
+        let queue = Queue()
+        let empty = await queue.verify()
+        XCTAssertNil(empty)
+        XCTAssertTrue(ContentReport.queuedGames(queue.entries).isEmpty)
+        let patch = try package("Update [0100000000002800][v8].nsp", extra: "01000000000028000000000000000001.tik")
+        var entry = Entry(file: patch)
+        entry.check(try await inventory())
+        queue.entries = [entry]
+        XCTAssertEqual(ContentReport.queuedGames(queue.entries), [0x0100000000002000])
+        queue.remove([entry.id])
+        XCTAssertTrue(ContentReport.queuedGames(queue.entries).isEmpty)
+    }
+
     func testOlderRevisionBlockedOnlyForSameInstalledID() async throws {
         var inventory = try await inventory()
         let old = try package("Earlier [0100000000001013][v6].nsp", extra: "01000000000010130000000000000001.tik")

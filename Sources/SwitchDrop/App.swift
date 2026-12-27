@@ -82,7 +82,8 @@ struct MainWindow: View {
         .task(id: updater.automatic) { await updater.monitor() }
         .task(id: updater.automatic) { await q.content.monitor(automatic: updater.automatic) }
         .sheet(isPresented: $q.showCatalog) {
-            CatalogPanel(q: q, updater: updater, content: q.content)
+            CatalogPanel(updater: updater, content: q.content, games: ContentReport.queuedGames(q.entries),
+                         queueIsEmpty: q.entries.isEmpty, queueSource: q.queueSource)
         }
         .sheet(isPresented: $q.help) { HelpSheet(updater: updater) }
         .alert("SwitchDrop", isPresented: Binding(get: { q.message != nil }, set: { if !$0 { q.message = nil } })) {

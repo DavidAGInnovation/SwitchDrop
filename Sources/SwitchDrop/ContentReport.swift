@@ -35,17 +35,20 @@ struct ContentRow: Identifiable {
 struct ContentReport {
     let rows: [ContentRow]
 
-    static func games(_ inventory: Inventory?, entries: [Entry]) -> Set<UInt64> {
+    // Catalog refreshes must never use installed or previously cached titles.
+    static func queuedGames(_ entries: [Entry]) -> Set<UInt64> {
+        Set(entries.compactMap { item in
+            guard ![.conflict, .ambiguous, .inconsistent, .invalidContent, .unknown].contains(item.block) else { return nil }
+            return (item.cnmtTitle?.id ?? item.file.declaredDLCID ?? item.file.orderingID)?.contentID?.gameID
+        })
+    }
+
+    private static func games(_ inventory: Inventory?, entries: [Entry]) -> Set<UInt64> {
         var result = inventory?.baseGames ?? []
         for title in inventory?.titles ?? [] {
             if let id = title.id.contentID { result.insert(id.gameID) }
         }
-        for item in entries {
-            if let id = (item.cnmtTitle?.id ?? item.file.declaredDLCID ?? item.file.orderingID)?.contentID {
-                result.insert(id.gameID)
-            }
-        }
-        return result
+        return result.union(queuedGames(entries))
     }
 
     init(snapshot: ContentSnapshot, inventory: Inventory?, entries: [Entry], catalog: DLCCatalog?) {

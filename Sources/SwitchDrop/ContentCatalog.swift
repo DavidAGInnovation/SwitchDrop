@@ -90,11 +90,9 @@ struct ContentSnapshot: Codable {
     private let cache = URL.applicationSupportDirectory.appending(path: "SwitchDrop/Content-v1.cache")
     private var loaded = false
     private var operation: Task<Void, Never>?
-    private var scope = Set<UInt64>()
 
-    func refresh(games: Set<UInt64>? = nil, force: Bool = false, online: Bool = true) async {
+    func refresh(games: Set<UInt64> = [], force: Bool = false, online: Bool = true) async {
         while let operation { await operation.value }
-        if let games { scope = games }
         checking = true
         let task = Task {
             defer { checking = false; operation = nil }
@@ -103,10 +101,10 @@ struct ContentSnapshot: Codable {
                 loaded = true
             }
             guard online else { return }
-            let needsScene = !scope.isEmpty && (!scope.isSubset(of: snapshot.sceneGames) || ContentSnapshot.due(snapshot.feeds[.scene]?.checked))
-            let needsStore = storefront && scope.contains { ContentSnapshot.due(snapshot.listings[$0]?.checked) }
+            let needsScene = !games.isEmpty && (!games.isSubset(of: snapshot.sceneGames) || ContentSnapshot.due(snapshot.feeds[.scene]?.checked))
+            let needsStore = storefront && games.contains { ContentSnapshot.due(snapshot.listings[$0]?.checked) }
             guard force || ContentSnapshot.due(snapshot.attempted) || needsScene || needsStore else { return }
-            let next = await snapshot.refreshed(games: scope, store: storefront, force: force)
+            let next = await snapshot.refreshed(games: games, store: storefront, force: force)
             snapshot = next
             saveFailed = await Task.detached(priority: .utility) { [cache] in
                 do { try next.save(cache); return false }

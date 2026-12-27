@@ -192,7 +192,6 @@ struct InstallPlan: Equatable {
 @MainActor final class Queue: ObservableObject {
     let updater: CatalogUpdater
     let content = ContentCatalog()
-    @Published private(set) var library: Inventory?
     private var queueCatalog: DLCCatalog?
     private(set) var queueSource: CatalogSource?
     @Published var showCatalog = false
@@ -354,9 +353,8 @@ struct InstallPlan: Equatable {
     }
 
     @discardableResult
-    func verify(includeEmpty: Bool = false) async -> Inventory? {
-        guard !busy, includeEmpty || !entries.isEmpty else { return nil }
-        library = nil
+    func verify() async -> Inventory? {
+        guard !busy, !entries.isEmpty else { return nil }
         guard Inventory.paired else {
             inventoryError = ""
             inventoryOK = false
@@ -370,7 +368,6 @@ struct InstallPlan: Equatable {
             for i in entries.indices {
                 entries[i].check(inventory)
             }
-            library = inventory.displaySnapshot
             inventoryError = inventory.warning
             released = inventory.usbReleased
             inventoryOK = true
