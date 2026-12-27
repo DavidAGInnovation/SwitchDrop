@@ -1,14 +1,35 @@
 # SwitchDrop
 
-A native macOS app for sending games, updates and DLC to Sphaira over USB. Built with SwiftUI and libusb for macOS 26 or later. This is a local development build.
+Send games, updates and DLC from your Mac to Sphaira over USB. With Switch Control paired over Wi-Fi, you can confirm a mixed batch once and let SwitchDrop check the game edition before sending DLC.
+
+**[Download SwitchDrop.dmg](https://github.com/DavidAGInnovation/SwitchDrop/releases/latest/download/SwitchDrop.dmg)** · [Release notes](https://github.com/DavidAGInnovation/SwitchDrop/releases/latest) · [SHA-256 checksum](https://github.com/DavidAGInnovation/SwitchDrop/releases/latest/download/SwitchDrop.dmg.sha256)
+
+Requires an **Apple silicon Mac** running **macOS 26 or later**. The download includes libusb. You only need Homebrew and Xcode if you build from source.
 
 <p align="center">
   <img src="docs/images/switchdrop.png" width="740" alt="SwitchDrop on macOS with a Switch connected over USB and a drop area for packages or folders">
 </p>
 
+## Install SwitchDrop on your Mac
+
+1. Download **SwitchDrop.dmg** above. If you’re updating, finish any transfers and quit SwitchDrop.
+2. Open the disk image and drag **SwitchDrop** into **Applications**. If your previous copy is in your personal Applications folder, replace it there to avoid keeping two copies.
+3. Eject the disk image and open **SwitchDrop** from Applications. If you use Switch Control, allow local network access when prompted.
+
+**First launch on macOS.** Version 0.1.0 was signed with a Developer ID certificate. Apple has not notarized this release, so macOS may block the disk image or app. Check the download against the release checksum and review [Apple’s guidance for opening downloaded apps](https://support.apple.com/en-us/102445). If you trust the verified download, use **System Settings → Privacy & Security → Open Anyway** after the blocked attempt. Stop if macOS reports damage or malware, or if the checksum differs.
+
+To check the download, save the DMG and its checksum in Downloads with their original filenames and run this in Terminal.
+
+```sh
+cd ~/Downloads
+shasum -a 256 -c SwitchDrop.dmg.sha256
+```
+
+The expected result is `SwitchDrop.dmg: OK`.
+
 ## Install from a Mac
 
-1. Quit Sphaira Connect and other USB clients. Open Sphaira on the Switch and select **Y → Menus → Install → USB**. If the last session still shows **Finished**, press **B** and reopen the USB tab.
+1. Quit other USB transfer apps. Open Sphaira on the Switch and select **Y → Menus → Install → USB**. If the last session still shows **Finished**, press **B** and reopen the USB tab.
 2. Connect a USB data cable. **USB connected** means the expected interface is present. SwitchDrop waits for your confirmation before claiming it and checking for Sphaira’s greeting.
 3. Drop NSP, NSZ, XCI or XCZ files or folders into SwitchDrop, or use **⌘O**. Folders are searched recursively. Review the list and use Delete to remove selected rows. Removing rows leaves your files and installed titles untouched.
 4. If you have paired Switch Control, confirm the paired console is also the USB console. **Remove Matches** omits queued files whose ID and version match the inventory. No matches are removed automatically.
@@ -76,15 +97,17 @@ For filename matching, include one pair such as `[0100000011D90800][v393216]`. T
 
 ## Catalog provenance
 
-The app ships with 11,323 DLC records from [TitleDB](https://github.com/blawar/titledb), a community-maintained metadata source. See [its MIT license](Sources/SwitchDrop/Catalog/TitleDB-LICENSE.txt). The catalog covers a subset of releases. SwitchDrop checks the bundled file’s SHA-256 before use. If it is unavailable or damaged, the paired lookup remains available. SwitchDrop Help displays the loaded count.
+SwitchDrop bundles a **fixed offline snapshot** of [TitleDB](https://github.com/blawar/titledb), a community-maintained metadata source. Version 0.1.0 contains 11,323 DLC records from [revision `78681d4`](https://github.com/blawar/titledb/tree/78681d452e2002a9911b3ca6b4caddb4e25febcd). SwitchDrop does not contact TitleDB or refresh the catalog at launch. Install a newer SwitchDrop release to get its bundled snapshot.
+
+See [TitleDB’s MIT license](Sources/SwitchDrop/Catalog/TitleDB-LICENSE.txt). The catalog covers a subset of releases. SwitchDrop checks the bundled file’s SHA-256 before use. If it is unavailable or damaged, the paired lookup remains available. SwitchDrop Help displays the loaded count.
 
 [The generator](Scripts/catalog.py) verifies pinned input digests before joining `cnmts.json` and `ncas.json`. It includes only single-version DLC with a unique metadata archive, an explicit matching parent game and matching payload records. The NCA index lacks a version field, so the generator excludes ambiguous joins. The result contains only IDs and versions.
 
-Run `python3 Scripts/catalog.py --check` to reproduce and compare the snapshot, or add `--source /path/to/inputs` to use local copies of both JSON files and `LICENSE`. Normal builds need no catalog downloads. To update the snapshot, review the upstream revision and input hashes, update the generator pins and regenerate. Review the diff, update the digest in `DLCCatalog.swift` and update the count in this README and the catalog test before rebuilding.
+Run `python3 Scripts/catalog.py --check` to reproduce and compare the snapshot, or add `--source /path/to/inputs` to use local copies of both JSON files and `LICENSE`. Normal builds need no catalog downloads. Before publishing a release, compare the pinned revision with TitleDB’s latest commit. To update the snapshot, review the upstream revision and input hashes, update the generator pins and regenerate. Review the diff, update the digest in `DLCCatalog.swift` and update the count in this README and the catalog test before rebuilding.
 
 ## Build and test
 
-Install Xcode with the macOS 26 SDK or later, Homebrew and libusb. The build script copies the dynamic library and its license into the app and applies a local ad hoc signature.
+Install Xcode with the macOS 26 SDK or later, Homebrew and libusb. The build script copies the dynamic library and its license into the app and applies a local ad hoc signature. The [v0.1.0 release](https://github.com/DavidAGInnovation/SwitchDrop/releases/tag/v0.1.0) includes the source archive for the bundled libusb 1.0.30.
 
 ```sh
 brew install libusb
