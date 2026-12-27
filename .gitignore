@@ -1,0 +1,10 @@
+.build/
+.DS_Store
+.swiftpm/
+
+# Local inventory reports and package files
+Inventory-review-*.md
+*.nsp
+*.nsz
+*.xci
+*.xcz

@@ -1,0 +1,286 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+func bytes(_ n: Int) -> String {
+    ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file)
+}
+
+struct Entry: Identifiable {
+    let file: PackageFile
+    var id: UUID { file.id }
+    var covered = 0
+    var opened = false
+    var closed = false
+    var submitted = false
+    var finished = false
+    var match: Bool? = nil
+    var before: Bool? = nil
+    var alternateMatch = false
+
+    mutating func check(_ inventory: Inventory?) {
+        alternateMatch = false
+        match = nil
+        guard let inventory, let title = file.title else { return }
+        if let id = file.conflictingID {
+            alternateMatch = inventory.titles.contains(Title(id: id, version: title.version))
+        } else {
+            match = inventory.match(title)
+        }
+    }
+
+    enum State: String {
+        case ready = "Queued", matched = "On Switch", active = "Sending", sent = "Sent"
+        case verified = "Verified", existing = "Already present", partial = "Unverified"
+        case conflict = "ID mismatch", previouslySeen = "Seen before"
+        case missing = "Check on Switch", untouched = "Not requested", stopped = "Interrupted"
+        var symbol: String {
+            switch self {
+            case .matched, .existing: return "checkmark.circle"
+            case .verified: return "checkmark.circle.fill"
+            case .ready: return "circle.dotted"
+            case .active, .sent: return "arrow.up.circle"
+            default: return "exclamationmark.triangle"
+            }
+        }
+        var color: Color {
+            switch self {
+            case .verified, .matched, .existing: return .green
+            case .ready: return .secondary
+            case .active, .sent: return .accentColor
+            default: return .orange
+            }
+        }
+    }
+
+    var state: State {
+        if file.conflictingID != nil && (!submitted || finished) { return .conflict }
+        if !submitted { return match == true ? .matched : .ready }
+        if !finished && !closed { return opened ? .active : .ready }
+        if match == true { return before == true ? .existing : .verified }
+        if !opened { return .untouched }
+        if !closed { return .stopped }
+        if match == false { return .missing }
+        if before == true { return .previouslySeen }
+        return covered == file.required.count ? .sent : .partial
+    }
+
+    var displayName: String {
+        let base = file.url.deletingPathExtension().lastPathComponent
+        guard file.title != nil, let tag = base.firstMatch(of: #/(?i)\[[0-9a-f]{16}\]\s*\[v[0-9]+\]/#) else { return base }
+        let name = String(base[..<tag.range.lowerBound]).trimmingCharacters(in: .whitespaces)
+        if let split = name.range(of: " — ") {
+            let game = name[..<split.lowerBound]
+            let rest = name[split.upperBound...]
+            if rest.hasPrefix(game) { return String(rest) }
+        }
+        return name.isEmpty ? base : name
+    }
+
+    var caption: String {
+        let ext = file.url.pathExtension.uppercased()
+        guard let title = file.title else { return ext }
+        return String(format: "%@  ·  %016llX  ·  v%u", ext, title.id, title.version)
+    }
+
+    var detail: String {
+        var lines = [file.name, "\(bytes(file.required.count)) of package data"]
+        if opened { lines.append("\(bytes(covered)) requested and sent") }
+        if let other = file.conflictingID {
+            lines.append(String(format: "Package directory ID %016llX differs from the filename.", other))
+            if alternateMatch { lines.append("The alternate ID and version appear on the paired Switch.") }
+        }
+        if state == .previouslySeen { lines.append("Matched before transfer. Current installation unconfirmed.") }
+        if state == .partial { lines.append("Sphaira read only part of the package. Installation unconfirmed.") }
+        if match == true { lines.append("Filename ID and version match the paired Switch inventory.") }
+        else if match == false { lines.append("No exact ID and version match in the paired inventory.") }
+        if submitted && match != true { lines.append("Check Installed and Failed in Sphaira.") }
+        return lines.joined(separator: "\n")
+    }
+}
+
+@MainActor final class Queue: ObservableObject {
+    @Published var entries = [Entry]()
+    @Published var device = Device.absent
+    @Published var selection = Set<UUID>()
+    @Published var importing = false
+    @Published var checking = false
+    @Published var sending = false
+    @Published var stopping = false
+    @Published var message: String?
+    @Published var help = false
+    @Published var confirm = false
+    @Published var note = ""
+    @Published var current: UUID?
+    @Published var inventoryError = ""
+    @Published var released = false
+    var inventoryInfo: String {
+        guard inventoryOK else { return inventoryError }
+        let n = entries.filter { $0.match == true }.count
+        return "\(n) of \(entries.count) on paired Switch" + (released ? "  ·  USB released" : "")
+    }
+    @Published var inventoryOK = false
+    private var worker: Task<Void, Error>?
+    private var acceptingProgress = false
+    var busy: Bool { importing || checking || sending }
+    var pending: [Entry] { entries.filter { !$0.submitted } }
+    var canStart: Bool { !busy && device == .sphaira && !pending.isEmpty }
+    var matches: Set<UUID> { Set(pending.filter { $0.match == true }.map(\.id)) }
+    var conflicts: Int { entries.filter { $0.file.conflictingID != nil }.count }
+    var summary: String {
+        let n = entries.count
+        return "\(n) \(n == 1 ? "package" : "packages")  ·  \(bytes(entries.reduce(0) { $0 + $1.file.size }))"
+    }
+    var batchStatus: String {
+        if stopping { return "Cancelling…" }
+        let batch = entries.filter { $0.submitted && !$0.finished }
+        let closed = batch.filter(\.closed).count
+        return "\(note)  ·  \(closed) of \(batch.count) processed"
+    }
+
+    var currentEntry: Entry? { entries.first { $0.id == current } }
+    var results: String {
+        let items = entries.filter(\.submitted)
+        let matched = items.filter { $0.match == true }.count
+        let sent = items.filter { $0.state == .sent }.count
+        let review = items.count - matched - sent
+        return [(matched, "on Switch"), (sent, "sent"), (review, "to review")]
+            .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: "  ·  ")
+    }
+
+    func monitor() async {
+        while !Task.isCancelled {
+            if !sending {
+                let found = await Task.detached(priority: .utility) { Device.probe() }.value
+                if !sending && device != found { device = found }
+            }
+            try? await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    func choose() {
+        guard !busy else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Add Packages"
+        panel.prompt = "Add"
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = true
+        panel.allowedContentTypes = PackageFile.extensions.compactMap { UTType(filenameExtension: $0) }
+        if panel.runModal() == .OK { add(panel.urls) }
+    }
+
+    func add(_ urls: [URL]) {
+        guard !busy, !urls.isEmpty else { return }
+        importing = true
+        Task {
+            let (items, errors) = await Task.detached { PackageFile.expand(urls) }.value
+            let existing = Set(entries.map(\.file.url))
+            let fresh = items.filter { !existing.contains($0.url) }
+            entries.append(contentsOf: fresh.map { Entry(file: $0) })
+            if !errors.isEmpty {
+                message = errors.prefix(4).joined(separator: "\n") + (errors.count > 4 ? "\nAnd \(errors.count - 4) more." : "")
+            } else if fresh.isEmpty { message = "Those packages are already in the list." }
+            importing = false
+            if !fresh.isEmpty {
+                note = ""
+                await verify()
+            }
+        }
+    }
+
+    func remove(_ ids: Set<UUID>) {
+        guard !busy else { return }
+        entries.removeAll { ids.contains($0.id) }
+        selection.subtract(ids)
+        if entries.isEmpty { note = ""; inventoryError = ""; inventoryOK = false }
+    }
+
+    func verify() async {
+        guard !busy, !entries.isEmpty else { return }
+        guard Inventory.paired else {
+            inventoryError = ""
+            inventoryOK = false
+            for i in entries.indices { entries[i].check(nil) }
+            return
+        }
+        checking = true
+        defer { checking = false }
+        do {
+            let inventory = try await Inventory.fetch()
+            for i in entries.indices {
+                entries[i].check(inventory)
+            }
+            inventoryError = inventory.warning
+            released = inventory.usbReleased
+            inventoryOK = true
+        } catch {
+            for i in entries.indices { entries[i].check(nil) }
+            inventoryOK = false
+            if let issue = error as? Problem {
+                inventoryError = issue.localizedDescription
+            } else if (error as? URLError)?.code == .cancelled {
+                inventoryError = "Couldn’t verify the paired device identity."
+            } else {
+                inventoryError = "Check Switch Control, Wi-Fi and Local Network access."
+            }
+        }
+    }
+
+    func cancel() {
+        stopping = true
+        worker?.cancel()
+    }
+
+    func start() {
+        guard canStart else { return }
+        let files = pending.map(\.file)
+        guard Set(files.map(\.name)).count == files.count else {
+            message = "Two files share a name. Remove or rename one before installing."
+            return
+        }
+        sending = true
+        acceptingProgress = true
+        note = "Waiting for Sphaira…"
+        for i in entries.indices where !entries[i].submitted {
+            entries[i].before = entries[i].match
+            entries[i].match = nil
+            entries[i].submitted = true
+        }
+        inventoryError = ""
+        let task = Task.detached(priority: .userInitiated) { [self] in
+            let transfer = Transfer(wire: try USB(), files: files) { id, count, closed in
+                DispatchQueue.main.async {
+                    guard self.acceptingProgress, let i = self.entries.firstIndex(where: { $0.id == id }) else { return }
+                    self.current = id
+                    self.entries[i].opened = true
+                    self.entries[i].covered = count
+                    self.entries[i].closed = closed
+                    self.note = closed ? "Waiting for Sphaira…" : "Sending package"
+                }
+            }
+            try transfer.run()
+        }
+        worker = task
+        Task {
+            do {
+                try await task.value
+                note = "Session ended. Check Installed and Failed in Sphaira."
+            } catch is CancellationError {
+                note = "Cancelled. Check the Switch before starting again."
+            } catch {
+                note = "Session stopped."
+                message = error.localizedDescription
+            }
+            acceptingProgress = false
+            let hadRequests = current != nil
+            for i in entries.indices where entries[i].submitted && !entries[i].finished {
+                if hadRequests { entries[i].finished = true }
+                else { entries[i].submitted = false; entries[i].match = entries[i].before }
+            }
+            current = nil
+            worker = nil
+            sending = false
+            stopping = false
+            if hadRequests { await verify() }
+        }
+    }
+}
