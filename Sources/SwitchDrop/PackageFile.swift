@@ -254,12 +254,12 @@ struct PackageFile: Identifiable {
         return Layout(required: result, ids: ids, ticketlessCNMT: candidate, metaID: metaID, content: content)
     }
 
-    static func expand(_ urls: [URL]) -> ([PackageFile], [String]) {
+    static func expand(_ urls: [URL], catalog: DLCCatalog? = .bundled) -> ([PackageFile], [String]) {
         var items: [PackageFile] = [], errors: [String] = []
         var seen = Set<URL>()
         func add(_ url: URL) {
             do {
-                let item = try PackageFile(url)
+                let item = try PackageFile(url, catalog: catalog)
                 if seen.insert(item.url).inserted { items.append(item) }
             } catch { errors.append("\(url.lastPathComponent) — \(error.localizedDescription)") }
         }

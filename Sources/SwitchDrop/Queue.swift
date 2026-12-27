@@ -126,7 +126,7 @@ struct Entry: Identifiable {
         var lines = [file.name, "\(bytes(file.required.count)) of package data"]
         if opened { lines.append("\(bytes(covered)) requested and sent") }
         if file.catalogTitle != nil {
-            lines.append("The CNMT and all payloads match the bundled TitleDB catalog. Installation is checked separately.")
+            lines.append("The CNMT and all payloads match the offline TitleDB catalog. Installation is checked separately.")
         } else if cnmtTitle != nil {
             lines.append("The CNMT and all payloads match one installed DLC on the paired Switch.")
         }
@@ -167,7 +167,26 @@ struct InstallPlan: Equatable {
 }
 
 @MainActor final class Queue: ObservableObject {
+    let updater: CatalogUpdater
+    private var queueCatalog: DLCCatalog?
+    private(set) var queueSource: CatalogSource?
+    @Published var showCatalog = false
     @Published var entries = [Entry]()
+
+    init(updater: CatalogUpdater? = nil) {
+        self.updater = updater ?? CatalogUpdater()
+    }
+
+    // Keep every import in one queue on the same catalog, even if a download
+    // finishes during a confirmation, inventory check or transfer.
+    func catalogForImport() -> DLCCatalog? {
+        if entries.isEmpty {
+            queueCatalog = updater.catalog
+            queueSource = updater.source
+        }
+        return queueCatalog
+    }
+
     @Published var device = Device.absent
     @Published var selection = Set<UUID>()
     @Published var importing = false
@@ -280,8 +299,9 @@ struct InstallPlan: Equatable {
     func add(_ urls: [URL]) {
         guard !busy, !urls.isEmpty else { return }
         importing = true
+        let catalog = catalogForImport()
         Task {
-            let (items, errors) = await Task.detached { PackageFile.expand(urls) }.value
+            let (items, errors) = await Task.detached { PackageFile.expand(urls, catalog: catalog) }.value
             let existing = Set(entries.map(\.file.url))
             let fresh = items.filter { !existing.contains($0.url) }
             entries.append(contentsOf: fresh.map { Entry(file: $0) })

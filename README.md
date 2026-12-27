@@ -16,7 +16,7 @@ Requires an **Apple silicon Mac** running **macOS 26 or later**. The download in
 2. Open the disk image and drag **SwitchDrop** into **Applications**. If your previous copy is in your personal Applications folder, replace it there to avoid keeping two copies.
 3. Eject the disk image and open **SwitchDrop** from Applications. If you use Switch Control, allow local network access when prompted.
 
-**First launch on macOS.** Version 0.1.0 was signed with a Developer ID certificate. Apple has not notarized this release, so macOS may block the disk image or app. Check the download against the release checksum and review [Apple’s guidance for opening downloaded apps](https://support.apple.com/en-us/102445). If you trust the verified download, use **System Settings → Privacy & Security → Open Anyway** after the blocked attempt. Stop if macOS reports damage or malware, or if the checksum differs.
+**First launch on macOS.** Version 0.2.0 was signed with a Developer ID certificate. Apple has not notarized this release, so macOS may block the disk image or app. Check the download against the release checksum and review [Apple’s guidance for opening downloaded apps](https://support.apple.com/en-us/102445). If you trust the verified download, use **System Settings → Privacy & Security → Open Anyway** after the blocked attempt. Stop if macOS reports damage or malware, or if the checksum differs.
 
 To check the download, save the DMG and its checksum in Downloads with their original filenames and run this in Terminal.
 
@@ -26,6 +26,17 @@ shasum -a 256 -c SwitchDrop.dmg.sha256
 ```
 
 The expected result is `SwitchDrop.dmg: OK`.
+
+## Automatic TitleDB updates
+
+SwitchDrop 0.2.0 and later can update the offline DLC catalog without reinstalling the app. **Automatic checks are on by default.** SwitchDrop checks GitHub when you open the window if a check is due, then once every 24 hours while it stays open.
+
+- Open **SwitchDrop → DLC Catalog…** or **More (…) → DLC Catalog…** to see the loaded record count, TitleDB revision and last successful check. Click **Check Now** for a manual refresh. Turn off automatic checks here to use only manual updates.
+- If the two metadata files are unchanged, SwitchDrop skips the large downloads. When either changes, SwitchDrop downloads both from the same revision and rebuilds the catalog locally. The current inputs total about 138 MB before compression. No filenames, package hashes, inventory or pairing details go to GitHub.
+- An open queue keeps its original catalog through all imports and transfers. To use a new catalog for those files, finish the transfer, clear the list and add them again.
+- If an update fails, the previous catalog remains available. Check the message in **DLC Catalog…** for details. The app can still identify supported DLC offline. Installed game checks still require the paired Switch over Wi-Fi.
+
+This updater only downloads metadata. Use the [latest DMG](https://github.com/DavidAGInnovation/SwitchDrop/releases/latest/download/SwitchDrop.dmg) to update the app itself.
 
 ## Install from a Mac
 
@@ -61,7 +72,7 @@ A queued game ID determines the order. Only the installed game list can release 
 
 SwitchDrop hashes the single `.cnmt.nca` metadata archive and each uncompressed `.nca` payload. The first 16 bytes of every SHA-256 digest must match the archive’s content ID. The metadata ID and exact set of payload IDs identify the DLC version even if the package filename contains no title ID.
 
-- **CNMT catalog** identifies a match in the bundled [TitleDB metadata snapshot](https://github.com/blawar/titledb/tree/78681d452e2002a9911b3ca6b4caddb4e25febcd). This works before the first installation. Identification is offline. SwitchDrop sends no filenames or hashes to TitleDB. **On Switch** still requires an independent inventory match.
+- **CNMT catalog** identifies a match in the [offline TitleDB catalog](#automatic-titledb-updates). This works before the first installation. Identification is offline. SwitchDrop sends no filenames or hashes to TitleDB. **On Switch** still requires an independent inventory match.
 - **CNMT** identifies a match through the paired Switch when the catalog has no entry. This requires a Switch Control build that reports content IDs, complete SD and internal storage scans and one consistent registration. Identical copies count once.
 
 Both methods require an exact base game match before transfer. SwitchDrop blocks conflicting IDs or versions. A missing catalog entry is inconclusive. The lookup excludes compressed payloads, extra files, multiple metadata archives and packages with more than 16 payloads. SwitchDrop reads no console keys and performs no signature or license check.
@@ -97,17 +108,19 @@ For filename matching, include one pair such as `[0100000011D90800][v393216]`. T
 
 ## Catalog provenance
 
-SwitchDrop bundles a **fixed offline snapshot** of [TitleDB](https://github.com/blawar/titledb), a community-maintained metadata source. Version 0.1.0 contains 11,323 DLC records from [revision `78681d4`](https://github.com/blawar/titledb/tree/78681d452e2002a9911b3ca6b4caddb4e25febcd). SwitchDrop does not contact TitleDB or refresh the catalog at launch. Install a newer SwitchDrop release to get its bundled snapshot.
+Version 0.2.0 includes a fallback catalog of 11,323 DLC records from [TitleDB revision `78681d4`](https://github.com/blawar/titledb/tree/78681d452e2002a9911b3ca6b4caddb4e25febcd). [TitleDB](https://github.com/blawar/titledb) is a community-maintained metadata source. See [its MIT license](Sources/SwitchDrop/Catalog/TitleDB-LICENSE.txt).
 
-See [TitleDB’s MIT license](Sources/SwitchDrop/Catalog/TitleDB-LICENSE.txt). The catalog covers a subset of releases. SwitchDrop checks the bundled file’s SHA-256 before use. If it is unavailable or damaged, the paired lookup remains available. SwitchDrop Help displays the loaded count.
+[The in-app updater](Sources/SwitchDrop/TitleDB.swift) reads the latest commit on TitleDB’s master branch over HTTPS. It checks the license ID, file sizes and Git blob IDs, then uses the same selection rules as the bundled catalog. It rejects older revisions, conflicting mappings and drops of more than 10% in record count. These checks cover consistency and integrity. TitleDB remains a third-party data source.
+
+SwitchDrop stores the validated catalog and revision together in `~/Library/Application Support/SwitchDrop/TitleDB-v1.cache` using an atomic write. It checks the SHA-256 checksum and validates the records on launch. A missing or damaged cache falls back to the bundled snapshot, which has a pinned SHA-256 digest. The paired lookup remains available even if neither catalog loads.
 
 [The generator](Scripts/catalog.py) verifies pinned input digests before joining `cnmts.json` and `ncas.json`. It includes only single-version DLC with a unique metadata archive, an explicit matching parent game and matching payload records. The NCA index lacks a version field, so the generator excludes ambiguous joins. The result contains only IDs and versions.
 
-Run `python3 Scripts/catalog.py --check` to reproduce and compare the snapshot, or add `--source /path/to/inputs` to use local copies of both JSON files and `LICENSE`. Normal builds need no catalog downloads. Before publishing a release, compare the pinned revision with TitleDB’s latest commit. To update the snapshot, review the upstream revision and input hashes, update the generator pins and regenerate. Review the diff, update the digest in `DLCCatalog.swift` and update the count in this README and the catalog test before rebuilding.
+Run `python3 Scripts/catalog.py --check` to reproduce and compare the snapshot, or add `--source /path/to/inputs` to use local copies of both JSON files and `LICENSE`. Normal builds need no catalog downloads. Before publishing a release, compare the pinned revision with TitleDB’s latest commit. To update the snapshot, review the upstream revision and input hashes, update the generator pins and regenerate. Review the diff, update `CatalogSource.bundled` in `TitleDB.swift` and the digest in `DLCCatalog.swift` and update the count in this README and the catalog test before rebuilding.
 
 ## Build and test
 
-Install Xcode with the macOS 26 SDK or later, Homebrew and libusb. The build script copies the dynamic library and its license into the app and applies a local ad hoc signature. The [v0.1.0 release](https://github.com/DavidAGInnovation/SwitchDrop/releases/tag/v0.1.0) includes the source archive for the bundled libusb 1.0.30.
+Install Xcode with the macOS 26 SDK or later, Homebrew and libusb. The build script copies the dynamic library and its license into the app and applies a local ad hoc signature. The [v0.2.0 release](https://github.com/DavidAGInnovation/SwitchDrop/releases/tag/v0.2.0) includes the source archive for the bundled libusb 1.0.30.
 
 ```sh
 brew install libusb
@@ -115,6 +128,8 @@ brew install libusb
 open .build/SwitchDrop.app
 swift test
 ```
+
+The standard tests use simulated catalog responses and temporary storage. Set `SWITCHDROP_TITLEDB=/path/to/pinned/inputs` when running `swift test` to compare the native generator with the bundled digest. Set `SWITCHDROP_LIVE_TITLEDB=1` to test a full download from GitHub without modifying the app’s cache.
 
 Set `LIBUSB_PREFIX="$(brew --prefix libusb)"` for direct SwiftPM builds outside the default Apple silicon Homebrew path. To run the optional read-only test with an existing paired Switch, use `SWITCHDROP_CHECK="/path/to/packages" swift test`. This probes USB descriptors, reads packages and queries the inventory. To assert a CNMT match for a single file, also set `SWITCHDROP_EXPECT_CNMT` to its uppercase 16-digit title ID. The default tests simulate file requests, including a game, update and multiple DLC packages in one session, wrong editions, timeouts and cancellation.
 
