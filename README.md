@@ -2,6 +2,10 @@
 
 A native macOS app for sending games, updates and DLC to Sphaira over USB. Built with SwiftUI and libusb for macOS 26 or later. This is a local development build.
 
+<p align="center">
+  <img src="docs/images/switchdrop.png" width="740" alt="SwitchDrop on macOS with a Switch connected over USB and a drop area for packages or folders">
+</p>
+
 ## Install from a Mac
 
 1. Quit Sphaira Connect and other USB clients. Open Sphaira on the Switch and select **Y → Menus → Install → USB**. If the last session still shows **Finished**, press **B** and reopen the USB tab.
@@ -17,6 +21,12 @@ SwitchDrop automatically checks DLC against the installed base games on the pair
 ### Add a game, update and DLC together
 
 Drop all three into the queue in any order. If the paired Switch has a complete game list and the matching base game is queued but missing, its DLC shows **After game**. The confirmation includes these packages and shows how many will wait. Check that the paired Switch is the one connected by USB.
+
+<p align="center">
+  <img src="docs/images/queue.png" width="740" alt="Sample queue with Cloud Harbor and its update marked Queued and three DLC packages marked After game">
+  <br>
+  <em>Sample queue with a fictional game, an update and three DLC packages.</em>
+</p>
 
 1. Click **Install…** and confirm once. SwitchDrop sends one file list to Sphaira. Recognizable games come first, followed by updates, DLC for installed games and finally the waiting DLC.
 2. When Sphaira asks to open the first waiting DLC, SwitchDrop checks that Sphaira has closed the earlier packages. It then reads a fresh game list over Wi-Fi from the same paired console.
