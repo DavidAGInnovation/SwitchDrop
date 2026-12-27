@@ -1,13 +1,30 @@
 #include "CLink.h"
 #include <libusb-1.0/libusb.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #ifdef __ARM_FEATURE_CRC32
 #include <arm_acle.h>
 #endif
 
+// On macOS, shutting down the last context while the hotplug thread is
+// processing a detach can deadlock darwin_exit against darwin_devices_detached.
+// Keep one context for the process. It owns discovery, never an interface.
+// Only an active SDLink opens a device and claims its interface.
+static pthread_once_t context_once = PTHREAD_ONCE_INIT;
+static libusb_context *context;
+static int context_result;
+
+static void init_context(void) {
+    context_result = libusb_init_context(&context, NULL, 0);
+}
+
+static int ensure_context(void) {
+    if (pthread_once(&context_once, init_context)) return LIBUSB_ERROR_OTHER;
+    return context_result;
+}
+
 struct SDLink {
-    libusb_context *context;
     libusb_device_handle *handle;
     uint8_t in, out;
 };
@@ -15,7 +32,7 @@ struct SDLink {
 // Only the Sphaira vendor interface is eligible. Switch Control shares the VID/PID.
 static int find(SDLink *link, int *error) {
     libusb_device **devices = NULL, *found = NULL;
-    ssize_t n = libusb_get_device_list(link->context, &devices);
+    ssize_t n = libusb_get_device_list(context, &devices);
     if (n < 0) { if (error) *error = (int)n; return SD_ERROR; }
     int state = SD_NONE;
     for (ssize_t i = 0; i < n; i++) {
@@ -58,15 +75,17 @@ static int find(SDLink *link, int *error) {
 
 int sd_probe(void) {
     SDLink link = {0};
-    if (libusb_init_context(&link.context, NULL, 0)) return SD_ERROR;
-    int state = find(&link, NULL);
-    libusb_exit(link.context);
-    return state;
+    if (ensure_context()) return SD_ERROR;
+    // Drain queued hotplug events without waiting or retaining removed devices.
+    struct timeval now = {0, 0};
+    int rc = libusb_handle_events_timeout_completed(context, &now, NULL);
+    if (rc < 0 && rc != LIBUSB_ERROR_INTERRUPTED) return SD_ERROR;
+    return find(&link, NULL);
 }
 SDLink *sd_open(int *error) {
     SDLink *link = calloc(1, sizeof(*link));
     if (!link) { *error = LIBUSB_ERROR_NO_MEM; return NULL; }
-    *error = libusb_init_context(&link->context, NULL, 0);
+    *error = ensure_context();
     if (*error) { free(link); return NULL; }
     if (find(link, error) != SD_READY && !*error) *error = LIBUSB_ERROR_NO_DEVICE;
     if (*error) { sd_close(link); return NULL; }
@@ -77,7 +96,6 @@ void sd_close(SDLink *link) {
         libusb_release_interface(link->handle, 0);
         libusb_close(link->handle);
     }
-    libusb_exit(link->context);
     free(link);
 }
 int sd_transfer(SDLink *link, int input, void *data, int count, unsigned timeout) {
