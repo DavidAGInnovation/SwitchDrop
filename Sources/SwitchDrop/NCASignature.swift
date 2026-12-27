@@ -54,17 +54,39 @@ struct NCAVerifier {
         self.init(key: bytes.count == 32 ? bytes : nil, configured: true)
     }
 
-    func check(_ encrypted: Data, archive: String) -> SignatureCheck {
-        guard configured else { return .noKey }
+    struct Inspection {
+        let signature: SignatureCheck
+        var declaredDLCID: UInt64?
+    }
+
+    // A Meta NCA's ProgramId is a declaration. It does not include a version
+    // and is independent of the result of verifying the signed header.
+    static func declaredDLCID(header: Data, archiveSize: Int) -> UInt64? {
+        guard header.count == 1024, header[0x205] == 1,
+              header.little(UInt64.self, at: 0x208) == archiveSize else { return nil }
+        let id = header.little(UInt64.self, at: 0x210)
+        return PackageFile.dlcBase(id) == nil ? nil : id
+    }
+
+    func inspect(_ encrypted: Data, archive: String, archiveSize: Int) -> Inspection {
+        guard configured else { return Inspection(signature: .noKey) }
         guard let key else {
-            return .unavailable("Couldn’t read a valid header_key from ~/.config/eshop-version/common.keys.")
+            return Inspection(signature: .unavailable("Couldn’t read a valid header_key from ~/.config/eshop-version/common.keys."))
         }
-        guard encrypted.count == 1024 else { return .unavailable("The header of \(archive) is incomplete.") }
+        guard encrypted.count == 1024 else {
+            return Inspection(signature: .unavailable("The header of \(archive) is incomplete."))
+        }
         var header = [UInt8](repeating: 0, count: 1024)
         guard sd_read_signed_header(key, Array(encrypted), &header) == 1,
               ["NCA2", "NCA3"].contains(String(decoding: header[512..<516], as: UTF8.self)) else {
-            return .unavailable("Couldn’t read the header of \(archive). Check the local header key and archive format.")
+            return Inspection(signature: .unavailable("Couldn’t read the header of \(archive). Check the local header key and archive format."))
         }
+        let id = archive.hasSuffix(".cnmt.nca")
+            ? Self.declaredDLCID(header: Data(header), archiveSize: archiveSize) : nil
+        return Inspection(signature: verifyHeader(header, archive: archive), declaredDLCID: id)
+    }
+
+    private func verifyHeader(_ header: [UInt8], archive: String) -> SignatureCheck {
         let generation = Int(header[0x221])
         guard Self.keys.indices.contains(generation), let publicKey = Self.keys[generation] else {
             return .unavailable("No public verification key is available for generation \(generation) in \(archive).")

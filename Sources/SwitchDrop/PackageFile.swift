@@ -56,6 +56,7 @@ struct PackageFile: Identifiable {
     let content: DLCContent?
     let ticketlessCNMT: Bool
     let catalogRecord: DLCCatalog.Record?
+    let declaredDLCID: UInt64?
     let signature: SignatureCheck
     private let headerDigest: SHA256.Digest?
     var catalogTitle: Title? {
@@ -97,6 +98,13 @@ struct PackageFile: Identifiable {
             return .inconsistent
         }
         let identified = identifiedDLC(using: inventory)
+        // A declared ID can reveal a contradiction, but cannot prove a registration.
+        if let declaredDLCID {
+            if !directoryIDs.isEmpty && directoryIDs != [declaredDLCID] { return .inconsistent }
+            if let identified, identified.id != declaredDLCID { return .inconsistent }
+            if !filenameIDs.isEmpty && filenameIDs != [declaredDLCID] { return .conflict }
+            if directoryIDs.isEmpty && identified == nil { return .unknown }
+        }
         if let identified {
             guard filenameIDs.isEmpty || filenameIDs == [identified.id],
                   title == nil || title == identified else { return .conflict }
@@ -140,6 +148,7 @@ struct PackageFile: Identifiable {
         if ["nsp", "nsz"].contains(url.pathExtension.lowercased()) {
             let layout = try Self.pfs(file, size: length, verifier: verifier)
             signature = layout.signature
+            declaredDLCID = layout.declaredDLCID
             headerDigest = layout.headerDigest
             required = layout.required
             directoryIDs = layout.ids
@@ -154,6 +163,7 @@ struct PackageFile: Identifiable {
             catalogRecord = nil
             ticketlessCNMT = false
             signature = .notApplicable
+            declaredDLCID = nil
             headerDigest = nil
         }
     }
@@ -205,6 +215,7 @@ struct PackageFile: Identifiable {
         let ticketlessCNMT: Bool
         let metaID: String?
         let content: DLCContent?
+        let declaredDLCID: UInt64?
         let signature: SignatureCheck
         let headerDigest: SHA256.Digest
     }
@@ -260,6 +271,8 @@ struct PackageFile: Identifiable {
         digest.update(data: h)
         digest.update(data: table)
         var signature = SignatureCheck.notApplicable
+        var declaredDLCID: UInt64?
+        let singleMeta = headers.lazy.filter { $0.name.hasSuffix(".cnmt.nca") }.prefix(2).count == 1
         for header in headers.sorted(by: { $0.name.hasSuffix(".cnmt.nca") && !$1.name.hasSuffix(".cnmt.nca") }) {
             try file.seek(toOffset: UInt64(header.range.lowerBound))
             let length = min(header.range.count, 1024)
@@ -267,9 +280,10 @@ struct PackageFile: Identifiable {
             guard bytes.count == length else { throw invalid }
             digest.update(data: bytes)
             if case .failed = signature { continue }
-            let check = verifier.check(bytes, archive: header.name)
-            if case .unavailable = signature, check == .passed { continue }
-            signature = check
+            let inspection = verifier.inspect(bytes, archive: header.name, archiveSize: header.range.count)
+            if singleMeta, let id = inspection.declaredDLCID { declaredDLCID = id }
+            if case .unavailable = signature, inspection.signature == .passed { continue }
+            signature = inspection.signature
         }
         let candidate = ids.isEmpty && metaID != nil
         var content: DLCContent?
@@ -281,7 +295,7 @@ struct PackageFile: Identifiable {
             content = identity
         }
         return Layout(required: result, ids: ids, ticketlessCNMT: candidate, metaID: metaID, content: content,
-                      signature: signature, headerDigest: digest.finalize())
+                      declaredDLCID: declaredDLCID, signature: signature, headerDigest: digest.finalize())
     }
 
     static func expand(_ urls: [URL], catalog: DLCCatalog? = .bundled) -> ([PackageFile], [String]) {

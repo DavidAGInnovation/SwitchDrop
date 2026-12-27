@@ -3,6 +3,22 @@ import XCTest
 @testable import SwitchDrop
 
 final class SignatureTests: XCTestCase {
+    func testOnlyMetadataWithMatchingSizeAndDLCProgramIDDeclaresDLC() {
+        var header = Data(count: 1024)
+        header[0x205] = 1
+        header[0x209] = 0x10
+        header.replaceSubrange(0x210..<0x218, with: [0x14, 0x90, 0x4f, 0x13, 0xc0, 0x51, 0x00, 0x01])
+        XCTAssertEqual(NCAVerifier.declaredDLCID(header: header, archiveSize: 4096), 0x010051C0134F9014)
+        XCTAssertNil(NCAVerifier.declaredDLCID(header: header, archiveSize: 4095))
+        XCTAssertNil(NCAVerifier.declaredDLCID(header: Data(), archiveSize: 4096))
+        header[0x205] = 4
+        XCTAssertNil(NCAVerifier.declaredDLCID(header: header, archiveSize: 4096))
+        header[0x205] = 1
+        header[0x210] = 0
+        header[0x211] = 0x88
+        XCTAssertNil(NCAVerifier.declaredDLCID(header: header, archiveSize: 4096))
+    }
+
     func testSignedMessageAndTampering() throws {
         let privateKey = try XCTUnwrap(SecKeyCreateRandomKey([
             kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeySizeInBits: 2048
@@ -23,10 +39,10 @@ final class SignatureTests: XCTestCase {
 
     func testUnavailableChecksAreNotMismatches() {
         let input = Data(count: 1024)
-        XCTAssertEqual(NCAVerifier.unconfigured.check(input, archive: "test.nca"), .noKey)
+        XCTAssertEqual(NCAVerifier.unconfigured.inspect(input, archive: "test.nca", archiveSize: 1024).signature, .noKey)
         for config in [nil, "header_key = bad", "header_key = " + String(repeating: "1234", count: 16)] {
             let verifier = NCAVerifier(configuration: config)
-            guard case .unavailable = verifier.check(input, archive: "test.nca") else {
+            guard case .unavailable = verifier.inspect(input, archive: "test.nca", archiveSize: 1024).signature else {
                 return XCTFail("Missing, malformed or unusable key reported as a signature result.")
             }
         }
@@ -64,13 +80,36 @@ final class SignatureTests: XCTestCase {
         let ok = try PackageFile(URL(fileURLWithPath: good))
         XCTAssertEqual(ok.signature, .passed)
         try ok.open().close()
-        let invalid = try PackageFile(URL(fileURLWithPath: bad))
+        let invalid = try PackageFile(URL(fileURLWithPath: bad), catalog: nil)
+        let declared = try XCTUnwrap(invalid.declaredDLCID)
+        XCTAssertEqual(declared, invalid.title?.id)
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        func renamed(_ name: String) throws -> Entry {
+            let copy = temp.appendingPathComponent(name)
+            try FileManager.default.copyItem(at: invalid.url, to: copy)
+            return Entry(file: try PackageFile(copy, catalog: nil))
+        }
+        let unlabeled = try renamed("Unlabeled.nsp")
+        XCTAssertNil(unlabeled.file.title)
+        XCTAssertEqual(unlabeled.file.declaredDLCID, declared)
+        XCTAssertEqual(unlabeled.caption, String(format: "NSP  ·  CNMT header  ·  %016llX", declared))
+        XCTAssertEqual(unlabeled.state, .unconfirmed)
+        XCTAssertEqual(unlabeled.signatureWarning, .authenticity)
+        XCTAssertNil(unlabeled.match)
+        print("Offline without filename ID:", unlabeled.caption, unlabeled.state.rawValue,
+              try XCTUnwrap(unlabeled.signatureWarning).rawValue)
+        let mislabeled = try renamed("Different [0100000000001012][v0].nsp")
+        XCTAssertEqual(mislabeled.state, .conflict)
+        XCTAssertEqual(mislabeled.file.declaredDLCID, declared)
+        XCTAssertEqual(mislabeled.signatureWarning, .authenticity)
         var entry = Entry(file: invalid)
         var inventory = Inventory()
         if let title = invalid.title { inventory.titles.insert(title) }
         inventory = inventory.confirmingGames([0x010051C0134F8000])
         entry.check(inventory)
-        XCTAssertEqual(entry.state, .unknown)
+        XCTAssertEqual(entry.state, .unconfirmed)
         XCTAssertTrue(entry.file.signature.warning)
         XCTAssertNil(entry.match)
         XCTAssertEqual(entry.block, .unknown)

@@ -48,7 +48,7 @@ struct Entry: Identifiable {
         case ready = "Queued", matched = "On Switch", active = "Sending", sent = "Sent"
         case verified = "Verified", existing = "Already present", partial = "Unverified"
         case conflict = "ID mismatch", previouslySeen = "Seen before"
-        case ambiguous = "Check IDs", unknown = "DLC ID unclear"
+        case ambiguous = "Check IDs", unknown = "DLC ID unclear", unconfirmed = "ID unconfirmed"
         case authenticity = "Authenticity failed", unchecked = "Can’t check signature"
         case unavailable = "Check games", missingGame = "No base game"
         case missing = "Check on Switch", untouched = "Not requested", stopped = "Interrupted"
@@ -72,6 +72,14 @@ struct Entry: Identifiable {
         }
     }
 
+    var signatureWarning: State? {
+        switch file.signature {
+        case .failed: return .authenticity
+        case .unavailable: return .unchecked
+        default: return nil
+        }
+    }
+
     var state: State {
         if submitted && !opened && !finished && block == .missing { return .waiting }
         if !submitted, let block {
@@ -80,18 +88,12 @@ struct Entry: Identifiable {
             case .inconsistent: return .inconsistent
             case .conflict: return .conflict
             case .ambiguous: return .ambiguous
-            case .unknown: return .unknown
+            case .unknown: return file.declaredDLCID == nil ? .unknown : .unconfirmed
             case .unavailable: return .unavailable
             case .missing: return .missingGame
             }
         }
-        if !submitted {
-            switch file.signature {
-            case .failed: return .authenticity
-            case .unavailable: return .unchecked
-            default: break
-            }
-        }
+        if !submitted, let signatureWarning { return signatureWarning }
         if file.conflictingID != nil && finished { return .conflict }
         if !submitted { return match == true ? .matched : .ready }
         if !finished && !closed { return opened ? .active : .ready }
@@ -118,8 +120,11 @@ struct Entry: Identifiable {
     var caption: String {
         let ext = file.url.pathExtension.uppercased()
         if let title = cnmtTitle {
-            let source = file.catalogTitle == nil ? "CNMT" : "CNMT catalog"
+            let source = file.catalogTitle == nil ? "CNMT · Switch" : "CNMT · TitleDB"
             return String(format: "%@  ·  %@  ·  %016llX  ·  v%u", ext, source, title.id, title.version)
+        }
+        if let id = file.declaredDLCID, file.directoryIDs.isEmpty {
+            return String(format: "%@  ·  CNMT header  ·  %016llX", ext, id)
         }
         guard let title = file.title else {
             if let id = file.directoryIDs.first, file.directoryIDs.count == 1 {
@@ -132,6 +137,9 @@ struct Entry: Identifiable {
 
     func detail(waiting: Bool) -> String {
         var lines = [file.name, "\(bytes(file.required.count)) of package data"]
+        if let id = file.declaredDLCID {
+            lines.insert(String(format: "The .cnmt.nca header declares DLC ID %016llX.", id), at: 0)
+        }
         if let detail = file.signature.detail { lines.insert(detail, at: 0) }
         if opened { lines.append("\(bytes(covered)) requested and sent") }
         if file.catalogTitle != nil {
@@ -146,10 +154,13 @@ struct Entry: Identifiable {
         if !submitted, let block {
             switch block {
             case .invalidContent: lines.append("The archives don’t match the catalog entry for this CNMT. Check the original package.")
-            case .inconsistent: lines.append("The paired Switch and the catalog disagree about the content IDs. Check the package and edition.")
+            case .inconsistent: lines.append("The archive, package directory or independent records disagree about the DLC. Check the package and edition.")
             case .conflict: lines.append("Blocked because the package and filename disagree.")
             case .ambiguous: lines.append("Blocked because the package lists multiple IDs including DLC. Use separate files.")
-            case .unknown: lines.append("Couldn’t confirm the DLC ID. Check the package and refresh the paired Switch inventory.")
+            case .unknown:
+                lines.append(file.declaredDLCID == nil
+                    ? "Couldn’t confirm the DLC ID. Check the package and refresh the paired Switch inventory."
+                    : "Blocked because neither TitleDB nor the paired Switch confirmed the declared ID and version.")
             case .unavailable: lines.append("Couldn’t confirm the base game. Connect to Switch Control and check inventory.")
             case .missing:
                 lines.append(waiting

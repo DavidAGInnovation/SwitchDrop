@@ -165,16 +165,20 @@ struct MainWindow: View {
             TableColumn("Status") { item in
                 HStack(spacing: 6) {
                     let status: Entry.State = waiting.contains(item.id) ? .waiting : item.state
-                    if (q.checking && status != .authenticity && status != .unchecked) ||
-                        (q.sending && !item.finished && item.closed) {
+                    if (q.checking && item.signatureWarning != status) || (q.sending && !item.finished && item.closed) {
                         Image(systemName: "clock").foregroundStyle(.secondary)
                         Text(q.checking ? "Checking…" : "Awaiting check").font(.callout)
+                        if let warning = item.signatureWarning {
+                            Image(systemName: warning.symbol).foregroundStyle(warning.color)
+                        }
                     } else {
                         Image(systemName: status.symbol).foregroundStyle(status.color)
-                        Text(status.rawValue).font(.callout).lineLimit(1)
-                    }
-                    if item.file.signature.warning && status != .authenticity && status != .unchecked {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(status.rawValue).font(.callout)
+                            if let warning = item.signatureWarning, warning != status {
+                                Text(warning.rawValue).font(.caption).foregroundStyle(warning.color)
+                            }
+                        }.lineLimit(1)
                     }
                 }.help(item.detail(waiting: waiting.contains(item.id)))
             }.width(165)
@@ -290,7 +294,7 @@ struct HelpSheet: View {
             step("3.circle.fill", "Add packages and install", "Drop files or folders here, or press ⌘O. Click Install and confirm. Check the Installed and Failed counts on your Switch before disconnecting.")
             Divider()
             Text("Switch Control").font(.headline)
-            Text("Make sure the paired Switch is the USB console. SwitchDrop identifies ticketless DLC using the offline catalog or paired inventory. On Switch means the ID and version match the inventory. Sent confirms transfer only. Confirm a mixed batch once. After the game and updates, SwitchDrop checks the exact game edition before sending waiting DLC automatically. Keep Wi-Fi and the USB tab open.").foregroundStyle(.secondary)
+            Text("Make sure the paired Switch is the USB console. CNMT header shows the DLC ID declared by the file. TitleDB or the paired Switch can confirm the ID and version. On Switch means the ID and version match the inventory. Sent confirms transfer only. Confirm a mixed batch once. After the game and updates, SwitchDrop checks the exact game edition before sending waiting DLC automatically. Keep Wi-Fi and the USB tab open.").foregroundStyle(.secondary)
             if let catalog = updater.catalog {
                 Text("Offline DLC catalog · \(catalog.count.formatted()) entries · More → DLC Catalog").font(.caption).foregroundStyle(.secondary)
             } else {
