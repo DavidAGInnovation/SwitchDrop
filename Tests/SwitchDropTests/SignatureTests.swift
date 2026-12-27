@@ -48,6 +48,7 @@ final class SignatureTests: XCTestCase {
         try file.open().close()
         let unreadable = try PackageFile(url, verifier: NCAVerifier(configuration: "header_key = bad"))
         XCTAssertEqual(Entry(file: unreadable).state, .unchecked)
+        XCTAssertNil(unreadable.installBlock(using: nil))
         data[data.count - 1] ^= 1
         try data.write(to: url)
         try FileManager.default.setAttributes([.modificationDate: try XCTUnwrap(file.modified)], ofItemAtPath: url.path)
@@ -67,19 +68,32 @@ final class SignatureTests: XCTestCase {
         var entry = Entry(file: invalid)
         var inventory = Inventory()
         if let title = invalid.title { inventory.titles.insert(title) }
+        inventory = inventory.confirmingGames([0x010051C0134F8000])
         entry.check(inventory)
-        print("Signature result:", entry.state.rawValue, entry.detail(waiting: false))
-        XCTAssertEqual(entry.state, .authenticity)
-        XCTAssertEqual(entry.match, true)
+        XCTAssertEqual(entry.state, .unknown)
+        XCTAssertTrue(entry.file.signature.warning)
+        XCTAssertNil(entry.match)
+        XCTAssertEqual(entry.block, .unknown)
         XCTAssertTrue(entry.detail(waiting: false).contains(".cnmt.nca"))
+        guard let clearID = env["SWITCHDROP_WARNING_WITH_ID"] else { return }
+        let flagged = try PackageFile(URL(fileURLWithPath: clearID))
+        guard case .failed = flagged.signature else { return XCTFail("Expected a failed header signature") }
+        var flaggedInventory = Inventory().confirmingGames([0x010078D000F88000])
+        if let title = flagged.title { flaggedInventory.titles.insert(title) }
+        var flaggedEntry = Entry(file: flagged)
+        flaggedEntry.check(flaggedInventory)
+        XCTAssertNil(flaggedEntry.block)
+        XCTAssertEqual(flaggedEntry.state, .authenticity)
+        XCTAssertEqual(flaggedEntry.state.color, .orange)
+        XCTAssertTrue(flaggedEntry.detail(waiting: false).contains(".cnmt.nca"))
         let queue = Queue()
-        queue.entries = [entry]
-        XCTAssertTrue(queue.batch.isEmpty)
-        XCTAssertTrue(queue.matches.isEmpty)
-        let wire = SimulatedSwitch([Packet()])
-        await assertTransferFails {
-            try await Transfer(wire: wire, files: [invalid], inventory: inventory) { _, _, _ in }.run()
-        }
-        XCTAssertTrue(wire.output.isEmpty)
+        queue.entries = [entry, flaggedEntry]
+        XCTAssertEqual(queue.batch.map(\.url), [flagged.url])
+        XCTAssertEqual(queue.matches, [flagged.id])
+        XCTAssertEqual(queue.signatureWarnings, 2)
+        XCTAssertEqual(queue.plannedSignatureWarnings, 1)
+        let wire = SimulatedSwitch([Packet(), Packet(1, 0), Packet(), Packet()])
+        try await Transfer(wire: wire, files: [flagged], inventory: flaggedInventory) { _, _, _ in }.run()
+        XCTAssertEqual(wire.output[1], Data("\(flagged.name)\n".utf8))
     }
 }

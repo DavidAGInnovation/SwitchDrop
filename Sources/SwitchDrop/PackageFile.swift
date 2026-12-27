@@ -78,7 +78,6 @@ struct PackageFile: Identifiable {
 
     enum Block {
         case conflict, ambiguous, unknown, unavailable, missing, invalidContent, inconsistent
-        case authenticity, unchecked
     }
 
     var requiredGame: UInt64? {
@@ -92,11 +91,6 @@ struct PackageFile: Identifiable {
     }
 
     func installBlock(using inventory: Inventory?) -> Block? {
-        switch signature {
-        case .failed: return .authenticity
-        case .unavailable: return .unchecked
-        default: break
-        }
         if conflictingID != nil { return .conflict }
         if catalogRecord != nil && catalogTitle == nil { return .invalidContent }
         if let content, let catalogTitle, inventory?.contradicts(content, title: catalogTitle) == true {

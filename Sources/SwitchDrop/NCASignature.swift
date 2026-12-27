@@ -6,6 +6,13 @@ enum SignatureCheck: Equatable {
     case notApplicable, noKey, passed
     case unavailable(String), failed(String)
 
+    var warning: Bool {
+        switch self {
+        case .failed, .unavailable: return true
+        default: return false
+        }
+    }
+
     var detail: String? {
         switch self {
         case .notApplicable: return nil

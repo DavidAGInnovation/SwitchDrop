@@ -94,6 +94,7 @@ struct MainWindow: View {
             Text("Make sure the paired Switch is the one connected by USB. Keep Sphaira’s USB install screen open." +
                  (q.matches.isEmpty ? "" : "\n\n\(q.matches.count) already match the paired inventory. Use Remove Matches to leave them out.") +
                  (q.waitingMessage.isEmpty ? "" : "\n\n" + q.waitingMessage) +
+                 (q.plannedSignatureWarnings == 0 ? "" : "\n\n\(q.plannedSignatureWarnings) included \(q.plannedSignatureWarnings == 1 ? "package has" : "packages have") a signature warning. Hover over the row for details.") +
                  (q.blocked > 0 ? "\n\nBlocked packages will stay in the list (\(q.blocked) excluded)." : ""))
         }
     }
@@ -163,14 +164,17 @@ struct MainWindow: View {
             }.width(87)
             TableColumn("Status") { item in
                 HStack(spacing: 6) {
-                    if (q.checking && item.block != .authenticity && item.block != .unchecked) ||
+                    let status: Entry.State = waiting.contains(item.id) ? .waiting : item.state
+                    if (q.checking && status != .authenticity && status != .unchecked) ||
                         (q.sending && !item.finished && item.closed) {
                         Image(systemName: "clock").foregroundStyle(.secondary)
                         Text(q.checking ? "Checking…" : "Awaiting check").font(.callout)
                     } else {
-                        let status: Entry.State = waiting.contains(item.id) ? .waiting : item.state
                         Image(systemName: status.symbol).foregroundStyle(status.color)
                         Text(status.rawValue).font(.callout).lineLimit(1)
+                    }
+                    if item.file.signature.warning && status != .authenticity && status != .unchecked {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     }
                 }.help(item.detail(waiting: waiting.contains(item.id)))
             }.width(165)
@@ -235,6 +239,11 @@ struct MainWindow: View {
             }
             if !q.busy && !q.waitingMessage.isEmpty {
                 Label(q.waitingMessage, systemImage: "clock").font(.callout).foregroundStyle(.secondary)
+            }
+            if !q.busy && q.signatureWarnings > 0 {
+                Label("\(q.signatureWarnings) signature \(q.signatureWarnings == 1 ? "warning" : "warnings"). Hover over a flagged row for details.",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.orange)
             }
             if !q.busy && q.blocked > 0 {
                 Label("\(q.blocked) blocked. Hover over a flagged row for details.",

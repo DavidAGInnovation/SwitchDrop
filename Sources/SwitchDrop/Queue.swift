@@ -37,7 +37,7 @@ struct Entry: Identifiable {
         guard let inventory, let title = cnmtTitle ?? file.title else { return }
         if let id = file.conflictingID {
             alternateMatch = inventory.titles.contains(Title(id: id, version: title.version))
-        } else if block == nil || block == .authenticity || block == .unchecked || (submitted && !file.ticketlessCNMT) {
+        } else if block == nil || (submitted && !file.ticketlessCNMT) {
             // A completed transfer can still be checked when the base list is unavailable.
             match = inventory.match(title)
         }
@@ -65,7 +65,6 @@ struct Entry: Identifiable {
         var color: Color {
             switch self {
             case .verified, .matched, .existing: return .green
-            case .authenticity: return .red
             case .ready, .waiting: return .secondary
             case .active, .sent: return .accentColor
             default: return .orange
@@ -77,8 +76,6 @@ struct Entry: Identifiable {
         if submitted && !opened && !finished && block == .missing { return .waiting }
         if !submitted, let block {
             switch block {
-            case .authenticity: return .authenticity
-            case .unchecked: return .unchecked
             case .invalidContent: return .invalid
             case .inconsistent: return .inconsistent
             case .conflict: return .conflict
@@ -86,6 +83,13 @@ struct Entry: Identifiable {
             case .unknown: return .unknown
             case .unavailable: return .unavailable
             case .missing: return .missingGame
+            }
+        }
+        if !submitted {
+            switch file.signature {
+            case .failed: return .authenticity
+            case .unavailable: return .unchecked
+            default: break
             }
         }
         if file.conflictingID != nil && finished { return .conflict }
@@ -141,7 +145,6 @@ struct Entry: Identifiable {
         }
         if !submitted, let block {
             switch block {
-            case .authenticity, .unchecked: break // Signature details are shown first.
             case .invalidContent: lines.append("The archives don’t match the catalog entry for this CNMT. Check the original package.")
             case .inconsistent: lines.append("The paired Switch and the catalog disagree about the content IDs. Check the package and edition.")
             case .conflict: lines.append("Blocked because the package and filename disagree.")
@@ -239,6 +242,11 @@ struct InstallPlan: Equatable {
         })
     }
     var blocked: Int { pending.count - eligible.count - waitingIDs.count }
+    var signatureWarnings: Int { pending.filter { $0.file.signature.warning }.count }
+    var plannedSignatureWarnings: Int {
+        let included = Set(plan.ids)
+        return pending.filter { included.contains($0.id) && $0.file.signature.warning }.count
+    }
     var waitingMessage: String {
         let count = waitingIDs.count
         guard count > 0 else { return "" }

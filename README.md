@@ -50,10 +50,14 @@ This updater only downloads metadata. Use the [latest DMG](https://github.com/Da
 
 Starting with **0.2.1**, SwitchDrop can check Nintendo’s signatures on the metadata and content archive headers in NSP and NSZ files. Version 0.2.0 of the DMG predates this feature. Hover over the package name or status for the result.
 
+Starting with **0.2.2**, a signature failure is a warning rather than a reason to block installation.
+
 SwitchDrop uses the local `header_key` entry in `~/.config/eshop-version/common.keys` when you add files. The check runs on your Mac. SwitchDrop ships only the public verification keys. It never saves or uploads your header key. If the file is absent, the tooltip says signatures were not checked and the usual ID and edition checks still apply. After changing your configuration, remove the packages from the queue and add them again.
 
-- **Authenticity failed** means a Nintendo signature did not match the archive header. The tooltip names the affected archive and says whether it contains metadata or content. SwitchDrop blocks the package even if the same ID and version appear on your Switch.
-- **Can’t check signature** means the configured key file or an archive header could not be read, or the signature generation is unsupported. The package stays blocked. Hover for the specific reason.
+- **Authenticity failed** means a Nintendo signature did not match the archive header. The orange warning and tooltip name the affected archive and say whether it contains metadata or content. The warning remains visible during other status changes. It does not prevent installation by itself.
+- **Can’t check signature** means the configured key file or an archive header could not be read, or the signature generation is unsupported. This is also a warning. Hover for the specific reason.
+
+Signature warnings do not override the DLC ID, edition and base game checks. Those checks can still block a package. A signature warning alone allows the package into the usual confirmation and USB transfer. Sphaira may still reject it, so check **Installed** and **Failed** on the Switch.
 
 SwitchDrop checks the fixed-key RSA-PSS signature on each NCA header, including the header retained in compressed NCZ entries. It rechecks the header bytes before sending a file. A passing signature authenticates the signed header only. It cannot establish the integrity of every payload byte, ticket validity or ownership. XCI and XCZ images are outside this check.
 
