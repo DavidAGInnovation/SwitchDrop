@@ -264,7 +264,7 @@ struct HelpSheet: View {
             step("3.circle.fill", "Add packages and install", "Drop files or folders here, or press ⌘O. Click Install and confirm. Check the Installed and Failed counts on your Switch before disconnecting.")
             Divider()
             Text("Switch Control").font(.headline)
-            Text("With an existing pairing, SwitchDrop compares filename IDs and versions with your paired Switch over Wi-Fi. Make sure it’s the USB console. Sent means all expected data was transferred. Sphaira may read only part of an installed package. SwitchDrop blocks conflicting IDs and requires an installed base game for DLC. After installing a game, use More → Check Inventory.").foregroundStyle(.secondary)
+            Text("With an existing pairing, SwitchDrop checks IDs and versions over Wi-Fi. For ticketless DLC, CNMT means the metadata and payloads matched the paired Switch. Make sure it’s the USB console. Sent means all expected data was transferred. Sphaira may read only part of an installed package. SwitchDrop blocks conflicting IDs and requires an installed base game for DLC. After installing a game, use More → Check Inventory.").foregroundStyle(.secondary)
             HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }
         }.padding(26).frame(width: 464).fixedSize(horizontal: false, vertical: true)
     }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct Problem: LocalizedError {
@@ -29,6 +30,20 @@ struct Title: Hashable {
     }
 }
 
+struct DLCContent: Equatable {
+    let cnmt: String
+    let payloads: Set<String>
+
+    init?(cnmt: String, payloads: [String]) {
+        let ids = [cnmt] + payloads
+        guard payloads.count <= 16, ids.allSatisfy({
+            $0.wholeMatch(of: #/[a-fA-F0-9]{32}/#) != nil && $0.contains(where: { $0 != "0" })
+        }), Set(ids.map { $0.lowercased() }).count == ids.count else { return nil }
+        self.cnmt = cnmt.lowercased()
+        self.payloads = Set(payloads.map { $0.lowercased() })
+    }
+}
+
 struct PackageFile: Identifiable {
     static let extensions = ["nsp", "nsz", "xci", "xcz"]
     let id = UUID()
@@ -38,6 +53,8 @@ struct PackageFile: Identifiable {
     let required: IndexSet
     let title: Title?
     let directoryIDs: Set<UInt64>
+    let content: DLCContent?
+    let ticketlessCNMT: Bool
     let filenameIDs: Set<UInt64>
     var conflictingID: UInt64? {
         guard directoryIDs.count == 1, let id = directoryIDs.first,
@@ -61,12 +78,24 @@ struct PackageFile: Identifiable {
         return Self.dlcBase(id)
     }
 
+    func identifiedDLC(using inventory: Inventory?) -> Title? {
+        guard let content else { return nil }
+        return inventory?.identify(content)
+    }
+
     func installBlock(using inventory: Inventory?) -> Block? {
         if conflictingID != nil { return .conflict }
-        let ids = directoryIDs.union(filenameIDs)
+        let identified = identifiedDLC(using: inventory)
+        if let identified {
+            guard filenameIDs.isEmpty || filenameIDs == [identified.id],
+                  title == nil || title == identified else { return .conflict }
+        } else if ticketlessCNMT && filenameIDs.isEmpty {
+            return .unknown
+        }
+        let ids = identified.map { Set([$0.id]) } ?? directoryIDs.union(filenameIDs)
         guard ids.contains(where: { Self.dlcBase($0) != nil }) else { return nil }
         guard ids.count == 1 else { return .ambiguous }
-        guard let base = requiredGame else { return .unknown }
+        guard let base = identified.flatMap({ Self.dlcBase($0.id) }) ?? requiredGame else { return .unknown }
         guard let inventory else { return .unavailable }
         if inventory.baseGames.contains(base) { return nil }
         return inventory.incomplete.contains(.games) ? .unavailable : .missing
@@ -96,10 +125,14 @@ struct PackageFile: Identifiable {
             let layout = try Self.pfs(file, size: length)
             required = layout.required
             directoryIDs = layout.ids
+            content = layout.content
+            ticketlessCNMT = layout.ticketlessCNMT
         } else {
             // Cartridge images may contain partitions the console never asks for.
             required = IndexSet(integersIn: 0..<length)
             directoryIDs = []
+            content = nil
+            ticketlessCNMT = false
         }
     }
 
@@ -114,7 +147,8 @@ struct PackageFile: Identifiable {
         if ["nsp", "nsz"].contains(url.pathExtension.lowercased()) {
             try handle.seek(toOffset: 0)
             let layout = try Self.pfs(handle, size: size)
-            guard layout.ids == directoryIDs, layout.required == required else {
+            guard layout.ids == directoryIDs, layout.required == required,
+                  layout.content == content, layout.ticketlessCNMT == ticketlessCNMT else {
                 throw Problem("\(name) changed. Remove it and add it again.")
             }
         }
@@ -122,9 +156,36 @@ struct PackageFile: Identifiable {
         return handle
     }
 
+    private struct Archive {
+        let id: String
+        let range: Range<Int>
+        let meta: Bool
+
+        // Hash only declared archive bytes. Padding and PFS0 headers aren't part of an NCA.
+        func matchesID(in file: FileHandle) throws -> Bool {
+            try file.seek(toOffset: UInt64(range.lowerBound))
+            var remaining = range.count
+            var digest = SHA256()
+            while remaining > 0 {
+                guard let chunk = try file.read(upToCount: min(remaining, 1 << 20)),
+                      !chunk.isEmpty else { throw Problem("The package ended unexpectedly.") }
+                digest.update(data: chunk)
+                remaining -= chunk.count
+            }
+            return digest.finalize().prefix(16).map { String(format: "%02x", $0) }.joined() == id
+        }
+    }
+
+    private struct Layout {
+        let required: IndexSet
+        let ids: Set<UInt64>
+        let ticketlessCNMT: Bool
+        let content: DLCContent?
+    }
+
     // Only the table and the declared payloads are meaningful. Files can have
     // alignment gaps, including one between the string table and first payload.
-    private static func pfs(_ file: FileHandle, size: Int) throws -> (required: IndexSet, ids: Set<UInt64>) {
+    private static func pfs(_ file: FileHandle, size: Int) throws -> Layout {
         let invalid = Problem("The package has an invalid or incomplete PFS0 file table.")
         guard let h = try file.read(upToCount: 16), h.count == 16,
               h.prefix(4) == Data("PFS0".utf8) else { throw invalid }
@@ -136,6 +197,8 @@ struct PackageFile: Identifiable {
               table.last == 0 else { throw invalid }
         var result = IndexSet(integersIn: 0..<start)
         var ids = Set<UInt64>()
+        var archives = [Archive]()
+        var hasMeta = false
         for i in 0..<n {
             let at = 24 * i
             let offset = table.little(UInt64.self, at: at)
@@ -143,23 +206,35 @@ struct PackageFile: Identifiable {
             let name = Int(table.little(UInt32.self, at: at + 16))
             guard name < strings, table[24 * n + name] != 0, offset <= size - start,
                   bytes <= size - start - Int(offset) else { throw invalid }
-            // Compare only directory names. A lone conflicting title ID is
-            // evidence of a naming problem, never proof of package identity.
-            let index = 24 * n + name
-            let field = table[index..<min(index + 38, table.count)]
-            if let end = field.firstIndex(of: 0), end - index >= 36,
-               let entry = String(data: table[index..<end], encoding: .ascii)?.lowercased(),
-               entry.wholeMatch(of: #/[a-f0-9]{32}\.(tik|cert)/#) != nil,
-               let id = UInt64(entry.prefix(16), radix: 16) {
-                ids.insert(id)
-            }
             let begin = start + Int(offset)
             let range = begin..<(begin + Int(bytes))
+            let index = 24 * n + name
+            let field = table[index..<min(index + 42, table.count)]
+            if let end = field.firstIndex(of: 0), end - index >= 36,
+               let entry = String(data: table[index..<end], encoding: .ascii)?.lowercased() {
+                if entry.wholeMatch(of: #/[a-f0-9]{32}\.(tik|cert)/#) != nil,
+                   let id = UInt64(entry.prefix(16), radix: 16) {
+                    ids.insert(id)
+                } else if entry.wholeMatch(of: #/[a-f0-9]{32}(\.cnmt)?\.nca/#) != nil {
+                    let meta = entry.hasSuffix(".cnmt.nca")
+                    hasMeta = hasMeta || meta
+                    archives.append(Archive(id: String(entry.prefix(32)), range: range, meta: meta))
+                }
+            }
             guard !result.intersects(integersIn: range) else { throw invalid }
             result.insert(integersIn: range)
         }
         guard result.count > start else { throw invalid }
-        return (result, ids)
+        let candidate = ids.isEmpty && hasMeta
+        var content: DLCContent?
+        if candidate, archives.count == n, n <= 17, archives.allSatisfy({ !$0.range.isEmpty }),
+           archives.filter(\.meta).count == 1, let meta = archives.first(where: \.meta),
+           let identity = DLCContent(cnmt: meta.id, payloads: archives.filter { !$0.meta }.map(\.id)),
+           try meta.matchesID(in: file),
+           try archives.allSatisfy({ try $0.meta || $0.matchesID(in: file) }) {
+            content = identity
+        }
+        return Layout(required: result, ids: ids, ticketlessCNMT: candidate, content: content)
     }
 
     static func expand(_ urls: [URL]) -> ([PackageFile], [String]) {

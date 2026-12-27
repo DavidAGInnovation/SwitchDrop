@@ -1,7 +1,7 @@
 import XCTest
 @testable import SwitchDrop
 
-private final class SimulatedSwitch: Wire {
+final class SimulatedSwitch: Wire {
     var input: [Data]
     var output: [Data] = []
     init(_ commands: [Packet]) { input = commands.map(\.encoded) }

@@ -13,7 +13,18 @@ final class Checks: XCTestCase {
         XCTAssertFalse(files.isEmpty)
         for file in files { try file.open().close() }
         let inventory = try await Inventory.fetch()
-        let matches = files.compactMap(\.title).filter { inventory.titles.contains($0) }
-        print("Inventory", inventory.titles.count, "matches", matches.count, "USB released", inventory.usbReleased)
+        let rows = files.map { file in
+            var entry = Entry(file: file)
+            entry.check(inventory)
+            return entry
+        }
+        let matches = rows.filter { $0.match == true }
+        let identified = rows.compactMap(\.cnmtTitle)
+        print("Inventory", inventory.titles.count, "matches", matches.count, "CNMT", identified.count,
+              "USB released", inventory.usbReleased)
+        if let expected = env["SWITCHDROP_EXPECT_CNMT"] {
+            XCTAssertEqual(identified.map { String(format: "%016llX", $0.id) }, [expected])
+            XCTAssertEqual(rows.map(\.state), [.matched])
+        }
     }
 }

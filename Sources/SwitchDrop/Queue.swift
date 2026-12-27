@@ -15,6 +15,8 @@ struct Entry: Identifiable {
     var finished = false
     var match: Bool? = nil
     var before: Bool? = nil
+    private(set) var cnmtTitle: Title?
+    var requiredGame: UInt64? { cnmtTitle.flatMap { PackageFile.dlcBase($0.id) } ?? file.requiredGame }
     var alternateMatch = false
     private(set) var block: PackageFile.Block?
 
@@ -27,10 +29,12 @@ struct Entry: Identifiable {
         block = file.installBlock(using: inventory)
         alternateMatch = false
         match = nil
-        guard let inventory, let title = file.title else { return }
+        cnmtTitle = file.identifiedDLC(using: inventory)
+        guard let inventory, let title = cnmtTitle ?? file.title else { return }
         if let id = file.conflictingID {
             alternateMatch = inventory.titles.contains(Title(id: id, version: title.version))
-        } else {
+        } else if block == nil || (submitted && !file.ticketlessCNMT) {
+            // A completed transfer can still be checked when the base list is unavailable.
             match = inventory.match(title)
         }
     }
@@ -96,6 +100,9 @@ struct Entry: Identifiable {
 
     var caption: String {
         let ext = file.url.pathExtension.uppercased()
+        if let title = cnmtTitle {
+            return String(format: "%@  ·  CNMT  ·  %016llX  ·  v%u", ext, title.id, title.version)
+        }
         guard let title = file.title else {
             if let id = file.directoryIDs.first, file.directoryIDs.count == 1 {
                 return String(format: "%@  ·  %016llX", ext, id)
@@ -108,6 +115,9 @@ struct Entry: Identifiable {
     var detail: String {
         var lines = [file.name, "\(bytes(file.required.count)) of package data"]
         if opened { lines.append("\(bytes(covered)) requested and sent") }
+        if cnmtTitle != nil {
+            lines.append("The CNMT and all payloads match one installed DLC on the paired Switch.")
+        }
         if let other = file.conflictingID {
             lines.append(String(format: "Package directory ID %016llX differs from the filename.", other))
             if alternateMatch { lines.append("The alternate ID and version appear on the paired Switch.") }
@@ -116,15 +126,15 @@ struct Entry: Identifiable {
             switch block {
             case .conflict: lines.append("Blocked because the package and filename disagree.")
             case .ambiguous: lines.append("Blocked because the package lists multiple IDs including DLC. Use separate files.")
-            case .unknown: lines.append("Blocked because the DLC ID appears only in the filename.")
+            case .unknown: lines.append("Couldn’t confirm the DLC ID. Check the package and refresh the paired Switch inventory.")
             case .unavailable: lines.append("Couldn’t confirm the base game. Connect to Switch Control and check inventory.")
             case .missing: lines.append("This edition is missing. Install the matching base game first, then check inventory.")
             }
-            if let base = file.requiredGame { lines.append(String(format: "Required game ID %016llX", base)) }
+            if let base = requiredGame { lines.append(String(format: "Required game ID %016llX", base)) }
         }
         if state == .previouslySeen { lines.append("Matched before transfer. Current installation unconfirmed.") }
         if state == .partial { lines.append("Sphaira read only part of the package. Installation unconfirmed.") }
-        if match == true { lines.append("Filename ID and version match the paired Switch inventory.") }
+        if cnmtTitle == nil && match == true { lines.append("Filename ID and version match the paired Switch inventory.") }
         else if match == false { lines.append("No exact ID and version match in the paired inventory.") }
         if submitted && match != true { lines.append("Check Installed and Failed in Sphaira.") }
         return lines.joined(separator: "\n")
@@ -270,12 +280,13 @@ struct Entry: Identifiable {
     func start() async {
         guard canStart else { return }
         let confirmed = eligible.map(\.id)
+        let identities = eligible.map(\.cnmtTitle)
         // Recheck the installed edition after confirmation. Never silently add
         // a previously blocked file or send a stale selection.
         let inventory: Inventory?
-        if eligible.contains(where: { $0.file.requiredGame != nil }) {
+        if eligible.contains(where: { $0.requiredGame != nil }) {
             inventory = await verify()
-            guard eligible.map(\.id) == confirmed else {
+            guard eligible.map(\.id) == confirmed, eligible.map(\.cnmtTitle) == identities else {
                 message = "The list of compatible DLC changed. Review the queue and confirm again. Nothing was sent."
                 return
             }

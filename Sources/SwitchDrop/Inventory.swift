@@ -49,6 +49,12 @@ struct Inventory {
     }
     private struct AddOn: Decodable {
         let title_id: String, version: UInt32, complete: Bool
+        let cnmt_content_id: String?
+        let payload_content_ids: [String]?
+    }
+    private struct Registration: Hashable {
+        let title: Title
+        let payloads: Set<String>
     }
     private struct Exclusion: Decodable {
         let title_id: String, reason: String
@@ -67,6 +73,15 @@ struct Inventory {
     var titles = Set<Title>()
     // Only application rows count. A DLC or patch alone cannot satisfy this check.
     private(set) var baseGames = Set<UInt64>()
+    private var registrations = [String: Set<Registration>]()
+
+    func identify(_ content: DLCContent) -> Title? {
+        guard incomplete.isDisjoint(with: [.sd, .internalDLC]),
+              let candidates = registrations[content.cnmt], candidates.count == 1,
+              let entry = candidates.first, entry.payloads == content.payloads else { return nil }
+        return entry.title
+    }
+
     var usbReleased = false
     private(set) var incomplete = Set<Source>()
 
@@ -161,6 +176,7 @@ struct Inventory {
             do {
                 let listing = try await load(source, read: read)
                 result.titles.formUnion(listing.titles)
+                result.registrations.merge(listing.registrations) { $0.union($1) }
                 if source == .games {
                     result.baseGames = listing.baseGames
                 }
@@ -186,7 +202,8 @@ struct Inventory {
     }
 
     private static func load(_ source: Source, read: (String) async throws -> Data) async throws
-        -> (titles: Set<Title>, baseGames: Set<UInt64>, complete: Bool) {
+        -> (titles: Set<Title>, baseGames: Set<UInt64>, registrations: [String: Set<Registration>], complete: Bool) {
+        var registrations = [String: Set<Registration>]()
         var baseGames = Set<UInt64>()
         var titles = Set<Title>()
         var cursor = 0, snapshot: String?, total: Int?
@@ -229,7 +246,14 @@ struct Inventory {
                 total = count
                 for item in rows where item.complete {
                     guard let id = UInt64(item.title_id, radix: 16) else { throw invalid }
-                    titles.insert(Title(id: id, version: item.version))
+                    let title = Title(id: id, version: item.version)
+                    titles.insert(title)
+                    if PackageFile.dlcBase(id) != nil, let meta = item.cnmt_content_id,
+                       let payloads = item.payload_content_ids,
+                       let content = DLCContent(cnmt: meta, payloads: payloads) {
+                        registrations[content.cnmt, default: []].insert(
+                            Registration(title: title, payloads: content.payloads))
+                    }
                 }
                 if page.next == -1 {
                     guard cursor + rows.count == count else { throw invalid }
@@ -237,7 +261,7 @@ struct Inventory {
                     guard page.next == cursor + rows.count, page.next < count else { throw invalid }
                 }
             }
-            if page.next == -1 { return (titles, baseGames, complete) }
+            if page.next == -1 { return (titles, baseGames, registrations, complete) }
             cursor = page.next
         }
     }
