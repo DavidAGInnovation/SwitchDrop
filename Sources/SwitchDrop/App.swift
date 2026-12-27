@@ -19,7 +19,7 @@ import AppKit
                 Button("Cancel Transfer", action: queue.cancel).keyboardShortcut(".").disabled(!queue.sending)
             }
             CommandGroup(after: .appInfo) {
-                Button("DLC Catalog…") { queue.showCatalog = true }
+                Button("Content Catalog…") { queue.showCatalog = true }.disabled(queue.busy)
             }
             CommandGroup(replacing: .help) {
                 Button("SwitchDrop Help") { queue.help = true }.keyboardShortcut("?", modifiers: .command)
@@ -66,7 +66,7 @@ struct MainWindow: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu("More", systemImage: "ellipsis") {
-                    Button("DLC Catalog…", systemImage: "externaldrive") { q.showCatalog = true }
+                    Button("Content Catalog…", systemImage: "externaldrive") { q.showCatalog = true }.disabled(q.busy)
                     Button("Check Inventory", systemImage: "arrow.triangle.2.circlepath") { Task { _ = await q.verify() } }
                         .disabled(q.busy || q.entries.isEmpty || !Inventory.paired)
                     Divider()
@@ -80,8 +80,9 @@ struct MainWindow: View {
             }
         }
         .task(id: updater.automatic) { await updater.monitor() }
+        .task(id: updater.automatic) { await q.content.monitor(automatic: updater.automatic) }
         .sheet(isPresented: $q.showCatalog) {
-            CatalogPanel(updater: updater, queueIsEmpty: q.entries.isEmpty, queueSource: q.queueSource)
+            CatalogPanel(q: q, updater: updater, content: q.content)
         }
         .sheet(isPresented: $q.help) { HelpSheet(updater: updater) }
         .alert("SwitchDrop", isPresented: Binding(get: { q.message != nil }, set: { if !$0 { q.message = nil } })) {
@@ -296,9 +297,9 @@ struct HelpSheet: View {
             Text("Switch Control").font(.headline)
             Text("Make sure the paired Switch is the USB console. CNMT header shows the DLC ID declared by the file. TitleDB or the paired Switch can confirm the ID and version. On Switch means the ID and version match the inventory. Sent confirms transfer only. Confirm a mixed batch once. After the game and updates, SwitchDrop checks the exact game edition before sending waiting DLC automatically. Keep Wi-Fi and the USB tab open.").foregroundStyle(.secondary)
             if let catalog = updater.catalog {
-                Text("Offline DLC catalog · \(catalog.count.formatted()) entries · More → DLC Catalog").font(.caption).foregroundStyle(.secondary)
+                Text("Offline DLC catalog · \(catalog.count.formatted()) entries · More → Content Catalog").font(.caption).foregroundStyle(.secondary)
             } else {
-                Text("DLC catalog unavailable. Choose More → DLC Catalog to check for updates.").foregroundStyle(.orange)
+                Text("DLC catalog unavailable. Choose More → Content Catalog to check for updates.").foregroundStyle(.orange)
             }
             HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.defaultAction) }
         }.padding(26).frame(width: 464).fixedSize(horizontal: false, vertical: true)
@@ -311,58 +312,5 @@ struct HelpSheet: View {
                 Text(text).foregroundStyle(.secondary)
             }
         }
-    }
-}
-
-struct CatalogPanel: View {
-    @ObservedObject var updater: CatalogUpdater
-    let queueIsEmpty: Bool
-    let queueSource: CatalogSource?
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                Image(systemName: "externaldrive.fill")
-                    .font(.system(size: 24)).foregroundStyle(.white)
-                    .frame(width: 46, height: 46)
-                    .background(.blue.gradient, in: RoundedRectangle(cornerRadius: 12))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("DLC Catalog").font(.title2.bold())
-                    if let catalog = updater.catalog {
-                        Text("\(catalog.count.formatted()) records available offline").foregroundStyle(.secondary)
-                    } else {
-                        Text("No offline catalog available").foregroundStyle(.orange)
-                    }
-                }
-            }
-            Divider()
-            LabeledContent("TitleDB revision") {
-                if let source = updater.source {
-                    Text("\(String(source.revision.prefix(7))) · \(source.published.formatted(date: .abbreviated, time: .omitted))")
-                        .help(source.revision)
-                } else { Text("Unavailable") }
-            }
-            LabeledContent("Last checked", value: updater.lastChecked?.formatted(date: .abbreviated, time: .shortened) ?? "Never")
-            Toggle("Automatically check for updates", isOn: $updater.automatic)
-                .toggleStyle(.switch).disabled(updater.checking)
-            Text("SwitchDrop checks GitHub daily while open. When the metadata changes, it downloads the TitleDB files and rebuilds the catalog on this Mac. It sends no package names, hashes or inventory to GitHub.")
-                .font(.callout).foregroundStyle(.secondary)
-            if let error = updater.error {
-                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
-            } else if let result = updater.result {
-                Label(result, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-            }
-            if !queueIsEmpty && queueSource != updater.source {
-                Text("The open queue keeps its original catalog. Clear the list after your transfer to use the update.")
-            }
-            HStack {
-                Button("Check Now") { Task { await updater.check() } }
-                    .disabled(updater.checking)
-                if updater.checking { ProgressView("Checking TitleDB…").controlSize(.small) }
-                Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
-            }
-        }.padding(24).frame(width: 440).fixedSize(horizontal: false, vertical: true)
     }
 }

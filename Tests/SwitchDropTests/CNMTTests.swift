@@ -244,3 +244,19 @@ extension CNMTTests {
         XCTAssertEqual(queue.batch.map(\.id), [dlc.id])
     }
 }
+
+extension CNMTTests {
+    func testOlderRevisionBlockedOnlyForSameInstalledID() async throws {
+        var inventory = try await inventory()
+        let old = try package("Earlier [0100000000001013][v6].nsp", extra: "01000000000010130000000000000001.tik")
+        var entry = Entry(file: old)
+        entry.check(inventory)
+        XCTAssertEqual(entry.state, .older)
+        XCTAssertEqual(old.installBlock(using: inventory), .older)
+        let patch = try package("Update [0100000000000800][v8].nsp", extra: "01000000000008000000000000000001.tik")
+        inventory.titles.insert(Title(id: 0x0100000000002800, version: 9))
+        XCTAssertNil(patch.installBlock(using: inventory))
+        inventory.titles.insert(Title(id: 0x0100000000000800, version: 9))
+        XCTAssertEqual(patch.installBlock(using: inventory), .older)
+    }
+}

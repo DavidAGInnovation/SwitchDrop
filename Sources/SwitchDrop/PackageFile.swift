@@ -54,6 +54,7 @@ struct PackageFile: Identifiable {
     let title: Title?
     let directoryIDs: Set<UInt64>
     let content: DLCContent?
+    let signedMetadata: DLCContent?
     let ticketlessCNMT: Bool
     let catalogRecord: DLCCatalog.Record?
     let declaredDLCID: UInt64?
@@ -78,7 +79,7 @@ struct PackageFile: Identifiable {
     }
 
     enum Block {
-        case conflict, ambiguous, unknown, unavailable, missing, invalidContent, inconsistent
+        case conflict, ambiguous, unknown, unavailable, missing, invalidContent, inconsistent, older
     }
 
     var requiredGame: UInt64? {
@@ -115,6 +116,11 @@ struct PackageFile: Identifiable {
         let ids = identified.map { Set([$0.id]) }
             ?? declaredDLCID.map { Set([$0]) }
             ?? directoryIDs.union(filenameIDs)
+        if let candidate = identified ?? title, ids == [candidate.id],
+           candidate.id & 0x1fff == 0x800 || Self.dlcBase(candidate.id) != nil,
+           inventory?.titles.contains(where: { $0.id == candidate.id && $0.version > candidate.version }) == true {
+            return .older
+        }
         guard ids.contains(where: { Self.dlcBase($0) != nil }) else { return nil }
         guard ids.count == 1 else { return .ambiguous }
         guard let base = identified.flatMap({ Self.dlcBase($0.id) }) ?? requiredGame else { return .unknown }
@@ -155,6 +161,7 @@ struct PackageFile: Identifiable {
             headerDigest = layout.headerDigest
             required = layout.required
             directoryIDs = layout.ids
+            signedMetadata = layout.signedMetadata
             content = layout.content
             catalogRecord = layout.ticketlessCNMT ? layout.metaID.flatMap { catalog?[$0] } : nil
             ticketlessCNMT = layout.ticketlessCNMT
@@ -162,6 +169,7 @@ struct PackageFile: Identifiable {
             // Cartridge images may contain partitions the console never asks for.
             required = IndexSet(integersIn: 0..<length)
             directoryIDs = []
+            signedMetadata = nil
             content = nil
             catalogRecord = nil
             ticketlessCNMT = false
@@ -218,6 +226,7 @@ struct PackageFile: Identifiable {
         let ticketlessCNMT: Bool
         let metaID: String?
         let content: DLCContent?
+        let signedMetadata: DLCContent?
         let declaredDLCID: UInt64?
         let signature: SignatureCheck
         let headerDigest: SHA256.Digest
@@ -297,7 +306,16 @@ struct PackageFile: Identifiable {
            try archives.allSatisfy({ try $0.meta || $0.matchesID(in: file) }) {
             content = identity
         }
+        // A signed metadata match can corroborate an installed registration.
+        // Never use this lighter check to authorize or identify a transfer.
+        var signedMetadata: DLCContent?
+        if signature == .passed, let declaredDLCID, singleMeta, let meta = archives.first(where: \.meta),
+           ids.isEmpty || ids == [declaredDLCID], meta.range.count <= 16 << 20,
+           content != nil || (try? meta.matchesID(in: file)) == true {
+            signedMetadata = DLCContent(cnmt: meta.id, payloads: archives.filter { !$0.meta }.map(\.id))
+        }
         return Layout(required: result, ids: ids, ticketlessCNMT: candidate, metaID: metaID, content: content,
+                      signedMetadata: signedMetadata,
                       declaredDLCID: declaredDLCID, signature: signature, headerDigest: digest.finalize())
     }
 

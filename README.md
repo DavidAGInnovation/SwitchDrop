@@ -16,7 +16,7 @@ Requires an **Apple silicon Mac** running **macOS 26 or later**. The download in
 2. Open the disk image and drag **SwitchDrop** into **Applications**. If your previous copy is in your personal Applications folder, replace it there to avoid keeping two copies.
 3. Eject the disk image and open **SwitchDrop** from Applications. If you use Switch Control, allow local network access when prompted.
 
-**First launch on macOS.** Version 0.2.0 was signed with a Developer ID certificate. Apple has not notarized this release, so macOS may block the disk image or app. Check the download against the release checksum and review [Apple’s guidance for opening downloaded apps](https://support.apple.com/en-us/102445). If you trust the verified download, use **System Settings → Privacy & Security → Open Anyway** after the blocked attempt. Stop if macOS reports damage or malware, or if the checksum differs.
+**First launch on macOS.** Version 0.3.0 was signed with a Developer ID certificate. Apple has not notarized this release, so macOS may block the disk image or app. Check the download against the release checksum and review [Apple’s guidance for opening downloaded apps](https://support.apple.com/en-us/102445). If you trust the verified download, use **System Settings → Privacy & Security → Open Anyway** after the blocked attempt. Stop if macOS reports damage or malware, or if the checksum differs.
 
 To check the download, save the DMG and its checksum in Downloads with their original filenames and run this in Terminal.
 
@@ -27,14 +27,40 @@ shasum -a 256 -c SwitchDrop.dmg.sha256
 
 The expected result is `SwitchDrop.dmg: OK`.
 
+## Content Catalog
+
+Open **SwitchDrop → Content Catalog…** or **More (…) → Content Catalog…**. You can check the paired Switch over Wi-Fi even with an empty queue and no USB connection. Opening the catalog reads the inventory. **Check Now** also refreshes public metadata. No packages are downloaded or installed by these checks.
+
+- **Games** compares the highest installed base or patch revision with the highest known revision for the exact edition.
+- **Updates** shows games and DLC with newer known versions and flags older queued revisions. **DLC** includes installed and queued add-ons plus related store titles. Offline identification records alone never count as missing DLC. Search by game, DLC name or title ID.
+- **Installed** comes from Switch Control. **Known** is the highest revision observed in the available sources. **Queued** shows the highest queued revision when available. Queued versions can come from filenames. They never raise the known version. Hover over a title for the sources and individual queued versions.
+- **Up to date** means the installed revision matches the best available record. **Newer than records** means the installed version is ahead of the public sources. **Matched locally** means a queued file with valid header signatures has matching metadata and registered content IDs for that installed revision. None of these guarantees Nintendo has no newer release.
+- **Missing DLC** means a queued or store-listed title was absent from both complete storage scans. It says nothing about purchase history. Unreadable inventories, incomplete registrations and missing version evidence can yield **Unverified**. An offline catalog never substitutes for live installation checks.
+
+### Sources and privacy
+
+Open **Sources** to review timestamps, counts, unavailable feeds and automatic checks. SwitchDrop refreshes bulk metadata on launch when due and every 24 hours while open. Game-specific lookups run when you open the catalog with a paired Switch or queued titles. You can turn off automatic checks and refresh manually.
+
+| Source | Used for |
+| --- | --- |
+| [TitleDB](https://github.com/blawar/titledb) | Version histories and offline DLC identification by metadata and payload IDs |
+| [Ghost Land](https://data.ghostland.at/nx/owned.txt) and [nx-versions](https://github.com/16BitWonder/nx-versions) | Public title ID and revision lists |
+| [scene.cat](https://scene.cat/?cat=nsw) | Recent update release notes. SwitchDrop reads the recent feed, requests matching release numbers and checks the exact patch ID. |
+| [Nintendo eShop US](https://www.nintendo.com/us/store/) | Optional game and DLC names and relationships, including bundle members. Regional availability varies. |
+| Switch Control and selected files | Local inventory, exact edition checks and signed metadata matches |
+
+**Include Nintendo eShop (US)** is off by default. Enabling it sends the relevant base game IDs and related store product IDs to Nintendo using an anonymous storefront session. Turning it off stops future lookups and retains cached names. The public feeds receive no console credentials, inventory lists, package files or hashes. Requests for individual release notes can reveal interest in a game.
+
+SwitchDrop keeps public version lists and requested storefront metadata in `~/Library/Application Support/SwitchDrop/Content-v1.cache`. It checks the SHA-256 checksum on load, saves atomically and keeps the previous data for failed sources. Cached storefront results may reveal which games were checked. Live installed versions, pairing data and package paths are excluded from this file. Public sources can lag, differ or omit titles.
+
 ## Automatic TitleDB updates
 
 SwitchDrop 0.2.0 and later can update the offline DLC catalog without reinstalling the app. **Automatic checks are on by default.** SwitchDrop checks GitHub when you open the window if a check is due, then once every 24 hours while it stays open.
 
-- Open **SwitchDrop → DLC Catalog…** or **More (…) → DLC Catalog…** to see the loaded record count, TitleDB revision and last successful check. Click **Check Now** for a manual refresh. Turn off automatic checks here to use only manual updates.
+- Open **SwitchDrop → Content Catalog…** or **More (…) → Content Catalog…** and click **Sources** to see the loaded record count, TitleDB revision and last successful check. Click **Check Now** for a manual refresh. Turn off automatic checks here to use only manual updates.
 - If the two metadata files are unchanged, SwitchDrop skips the large downloads. When either changes, SwitchDrop downloads both from the same revision and rebuilds the catalog locally. The current inputs total about 138 MB before compression. No filenames, package hashes, inventory or pairing details go to GitHub.
 - An open queue keeps its original catalog through all imports and transfers. To use a new catalog for those files, finish the transfer, clear the list and add them again.
-- If an update fails, the previous catalog remains available. Check the message in **DLC Catalog…** for details. The app can still identify supported DLC offline. Installed game checks still require the paired Switch over Wi-Fi.
+- If an update fails, the previous catalog remains available. Check the message in **Content Catalog…** for details. The app can still identify supported DLC offline. Installed game checks still require the paired Switch over Wi-Fi.
 
 This updater only downloads metadata. Use the [latest DMG](https://github.com/DavidAGInnovation/SwitchDrop/releases/latest/download/SwitchDrop.dmg) to update the app itself.
 
@@ -48,7 +74,7 @@ This updater only downloads metadata. Use the [latest DMG](https://github.com/Da
 
 ## Archive signature checks
 
-Starting with **0.2.1**, SwitchDrop can check Nintendo’s signatures on the metadata and content archive headers in NSP and NSZ files. Version 0.2.0 of the DMG predates this feature. Hover over the package name or status for the result.
+Starting with **0.2.1**, SwitchDrop can check Nintendo’s signatures on the metadata and content archive headers in NSP and NSZ files. Hover over the package name or status for the result.
 
 Starting with **0.2.2**, a signature failure is a warning rather than a reason to block installation.
 
@@ -112,6 +138,7 @@ An exact base game match is required before transfer, whether the DLC ID comes f
 
 The confirmation excludes blocked packages. They stay in the queue. Hover over one to see the reason and the required game ID when available.
 
+- **Older version** means Switch Control reports a newer installed revision of the same patch or DLC. This check depends on the available inventory and identifiable package versions. Public lists alone never block a transfer.
 - **Invalid package** means the archives failed validation against a recognized metadata ID. **ID conflict** means the archive header, package directory, catalog or Switch records disagree. Check the original package and edition before proceeding.
 - **ID mismatch** means the filename disagrees with the package. Check the original file and edition.
 - **No base game** means the installed game list lacks the required edition.
@@ -139,7 +166,7 @@ For filename matching, include one pair such as `[0100000011D90800][v393216]`. T
 
 ## Catalog provenance
 
-Version 0.2.0 includes a fallback catalog of 11,323 DLC records from [TitleDB revision `78681d4`](https://github.com/blawar/titledb/tree/78681d452e2002a9911b3ca6b4caddb4e25febcd). [TitleDB](https://github.com/blawar/titledb) is a community-maintained metadata source. See [its MIT license](Sources/SwitchDrop/Catalog/TitleDB-LICENSE.txt).
+Version 0.3.0 includes a fallback catalog of 11,323 DLC records from [TitleDB revision `78681d4`](https://github.com/blawar/titledb/tree/78681d452e2002a9911b3ca6b4caddb4e25febcd). [TitleDB](https://github.com/blawar/titledb) is a community-maintained metadata source. See [its MIT license](Sources/SwitchDrop/Catalog/TitleDB-LICENSE.txt).
 
 [The in-app updater](Sources/SwitchDrop/TitleDB.swift) reads the latest commit on TitleDB’s master branch over HTTPS. It checks the license ID, file sizes and Git blob IDs, then uses the same selection rules as the bundled catalog. It rejects older revisions, conflicting mappings and drops of more than 10% in record count. These checks cover consistency and integrity. TitleDB remains a third-party data source.
 
@@ -151,7 +178,7 @@ Run `python3 Scripts/catalog.py --check` to reproduce and compare the snapshot, 
 
 ## Build and test
 
-Install Xcode with the macOS 26 SDK or later and Homebrew. The build script bundles libusb, statically links OpenSSL’s libcrypto for reading encrypted headers, includes both licenses and applies a local ad hoc signature. macOS Security verifies the signatures. The [v0.2.0 release](https://github.com/DavidAGInnovation/SwitchDrop/releases/tag/v0.2.0) includes the source archive for the bundled libusb 1.0.30.
+Install Xcode with the macOS 26 SDK or later and Homebrew. The build script bundles libusb, statically links OpenSSL’s libcrypto for reading encrypted headers, includes both licenses and applies a local ad hoc signature. macOS Security verifies the signatures. The [v0.3.0 release](https://github.com/DavidAGInnovation/SwitchDrop/releases/tag/v0.3.0) includes the source archive for the bundled libusb 1.0.30.
 
 ```sh
 brew install libusb openssl@3
@@ -177,3 +204,5 @@ SWITCHDROP_EMPTY_SESSION=1 SWITCHDROP_CHECK="/path/to/installed-dlc.nsp" swift t
 The test removes the base game only from its in-memory starting inventory. It simulates file requests while checking the actual game list over Wi-Fi. The real USB session receives an empty file list and ends with zero packages. Reopen the USB tab before the next transfer.
 
 The USB implementation follows [Sphaira](https://github.com/NaGaa95/sphaira/tree/1.1.6). [libusb](https://libusb.info/) is dynamically linked under LGPL 2.1 or later. The source and rebuild instructions here allow a compatible replacement library.
+
+Set `SWITCHDROP_LIVE_CONTENT=1` to test the read-only paired inventory and live public sources, including US storefront lookups for the installed games. Optionally set `SWITCHDROP_LOCAL_DLC` to a matching signed package to check local corroboration. Set `SWITCHDROP_STORE_GAME` to a 16-digit hexadecimal base game ID for a standalone public refresh and offline-cache test. These tests use no USB transfers.

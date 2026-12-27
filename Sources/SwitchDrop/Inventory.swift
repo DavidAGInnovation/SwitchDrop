@@ -52,6 +52,13 @@ struct Inventory {
     typealias GameReader = @Sendable () async throws -> Set<UInt64>
     private(set) var gameReader: GameReader?
 
+    // Display snapshots must not keep the paired transfer session alive.
+    var displaySnapshot: Inventory {
+        var copy = self
+        copy.gameReader = nil
+        return copy
+    }
+
     func confirmingGames(_ games: Set<UInt64>) -> Inventory {
         var result = self
         result.baseGames = games
@@ -63,6 +70,7 @@ struct Inventory {
         let hostname: String, port: Int, token_file: String, certificate_sha256: String
     }
     private struct Game: Decodable {
+        let name: String?
         let title_id: String, base_version: UInt32, has_patch: Bool, patch_version: UInt32
     }
     private struct AddOn: Decodable {
@@ -91,6 +99,8 @@ struct Inventory {
     var titles = Set<Title>()
     // Only application rows count. A DLC or patch alone cannot satisfy this check.
     private(set) var baseGames = Set<UInt64>()
+    private(set) var incompleteDLC = Set<UInt64>()
+    private(set) var names = [UInt64: String]()
     private var registrations = [String: Set<Registration>]()
 
     func identify(_ content: DLCContent) -> Title? {
@@ -208,10 +218,12 @@ struct Inventory {
             try Task.checkCancellation()
             do {
                 let listing = try await load(source, read: read)
+                result.incompleteDLC.formUnion(listing.incompleteDLC)
                 result.titles.formUnion(listing.titles)
                 result.registrations.merge(listing.registrations) { $0.union($1) }
                 if source == .games {
                     result.baseGames = listing.baseGames
+                    result.names = listing.names
                 }
                 if !listing.complete { result.incomplete.insert(source) }
                 readable = true
@@ -235,10 +247,12 @@ struct Inventory {
     }
 
     private static func load(_ source: Source, read: (String) async throws -> Data) async throws
-        -> (titles: Set<Title>, baseGames: Set<UInt64>, registrations: [String: Set<Registration>], complete: Bool) {
+        -> (titles: Set<Title>, baseGames: Set<UInt64>, registrations: [String: Set<Registration>], complete: Bool, names: [UInt64: String], incompleteDLC: Set<UInt64>) {
         var registrations = [String: Set<Registration>]()
         var baseGames = Set<UInt64>()
         var titles = Set<Title>()
+        var incompleteDLC = Set<UInt64>()
+        var names = [UInt64: String]()
         var cursor = 0, snapshot: String?, total: Int?
         var complete = true
         let invalid = Problem("Switch Control returned an inconsistent inventory.")
@@ -266,6 +280,7 @@ struct Inventory {
                 for game in games {
                     guard game.title_id.count == 16, let base = UInt64(game.title_id, radix: 16), base <= .max - 0x800 else { throw invalid }
                     baseGames.insert(base)
+                    names[base] = game.name
                     titles.insert(Title(id: base, version: game.base_version))
                     if game.has_patch { titles.insert(Title(id: base + 0x800, version: game.patch_version)) }
                 }
@@ -277,8 +292,9 @@ struct Inventory {
                       cursor + rows.count <= count else { throw invalid }
                 snapshot = digest
                 total = count
-                for item in rows where item.complete {
+                for item in rows {
                     guard let id = UInt64(item.title_id, radix: 16) else { throw invalid }
+                    guard item.complete else { incompleteDLC.insert(id); continue }
                     let title = Title(id: id, version: item.version)
                     titles.insert(title)
                     if PackageFile.dlcBase(id) != nil, let meta = item.cnmt_content_id,
@@ -294,7 +310,7 @@ struct Inventory {
                     guard page.next == cursor + rows.count, page.next < count else { throw invalid }
                 }
             }
-            if page.next == -1 { return (titles, baseGames, registrations, complete) }
+            if page.next == -1 { return (titles, baseGames, registrations, complete, names, incompleteDLC) }
             cursor = page.next
         }
     }

@@ -8,6 +8,7 @@ struct DLCCatalog {
         let payloads: Set<String>
     }
     private var records = [String: Record]()
+    var titles: [Title] { records.values.map(\.title) }
     var count: Int { records.count }
     subscript(meta: String) -> Record? { records[meta] }
 

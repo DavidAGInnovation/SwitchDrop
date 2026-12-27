@@ -44,6 +44,7 @@ struct Entry: Identifiable {
     }
 
     enum State: String {
+        case older = "Older version"
         case waiting = "After game", invalid = "Invalid package", inconsistent = "ID conflict"
         case ready = "Queued", matched = "On Switch", active = "Sending", sent = "Sent"
         case verified = "Verified", existing = "Already present", partial = "Unverified"
@@ -84,6 +85,7 @@ struct Entry: Identifiable {
         if submitted && !opened && !finished && block == .missing { return .waiting }
         if !submitted, let block {
             switch block {
+            case .older: return .older
             case .invalidContent: return .invalid
             case .inconsistent: return .inconsistent
             case .conflict: return .conflict
@@ -153,6 +155,7 @@ struct Entry: Identifiable {
         }
         if !submitted, let block {
             switch block {
+            case .older: lines.append("The paired Switch already has a newer version of this update or DLC.")
             case .invalidContent: lines.append("The archives don’t match the catalog entry for this CNMT. Check the original package.")
             case .inconsistent: lines.append("The archive, package directory or independent records disagree about the DLC. Check the package and edition.")
             case .conflict: lines.append("Blocked because the package and filename disagree.")
@@ -188,6 +191,8 @@ struct InstallPlan: Equatable {
 
 @MainActor final class Queue: ObservableObject {
     let updater: CatalogUpdater
+    let content = ContentCatalog()
+    @Published private(set) var library: Inventory?
     private var queueCatalog: DLCCatalog?
     private(set) var queueSource: CatalogSource?
     @Published var showCatalog = false
@@ -349,8 +354,9 @@ struct InstallPlan: Equatable {
     }
 
     @discardableResult
-    func verify() async -> Inventory? {
-        guard !busy, !entries.isEmpty else { return nil }
+    func verify(includeEmpty: Bool = false) async -> Inventory? {
+        guard !busy, includeEmpty || !entries.isEmpty else { return nil }
+        library = nil
         guard Inventory.paired else {
             inventoryError = ""
             inventoryOK = false
@@ -364,6 +370,7 @@ struct InstallPlan: Equatable {
             for i in entries.indices {
                 entries[i].check(inventory)
             }
+            library = inventory.displaySnapshot
             inventoryError = inventory.warning
             released = inventory.usbReleased
             inventoryOK = true
@@ -393,7 +400,7 @@ struct InstallPlan: Equatable {
         let changed = "The compatible packages changed. Review the queue and confirm again. Nothing was sent."
         guard approved == plan else { message = changed; return }
         let inventory: Inventory?
-        if !approved.waiting.isEmpty || eligible.contains(where: { $0.requiredGame != nil }) {
+        if !approved.waiting.isEmpty || eligible.contains(where: { $0.requiredGame != nil || $0.file.title.map { $0.id & 0x1fff == 0x800 } == true }) {
             inventory = await verify()
             guard approved == plan else { message = changed; return }
         } else {

@@ -166,6 +166,12 @@ final class CatalogDownload: NSObject, URLSessionDownloadDelegate {
     private init(limit: Int) { self.limit = limit }
 
     static func fetch(_ url: URL, limit: Int) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.setValue("SwitchDrop-Catalog", forHTTPHeaderField: "User-Agent")
+        return try await response(request, limit: limit).0
+    }
+
+    static func response(_ request: URLRequest, limit: Int, redirect: Bool = false) async throws -> (Data, HTTPURLResponse) {
         let config = URLSessionConfiguration.ephemeral
         config.urlCredentialStorage = nil
         config.httpCookieStorage = nil
@@ -174,15 +180,14 @@ final class CatalogDownload: NSObject, URLSessionDownloadDelegate {
         config.timeoutIntervalForRequest = 30
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        var request = URLRequest(url: url)
-        request.setValue("SwitchDrop-Catalog", forHTTPHeaderField: "User-Agent")
         let (temp, response) = try await session.download(for: request, delegate: CatalogDownload(limit: limit))
         defer { try? FileManager.default.removeItem(at: temp) }
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.url == url,
+        guard let http = response as? HTTPURLResponse, (redirect ? [301,302,303,307,308].contains(http.statusCode) : http.statusCode == 200),
+              http.url == request.url,
               let size = try temp.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= limit else {
-            throw Problem("GitHub couldn’t provide the TitleDB files.")
+            throw Problem("The metadata service returned an unexpected response.")
         }
-        return try Data(contentsOf: temp, options: .mappedIfSafe)
+        return (try Data(contentsOf: temp, options: .mappedIfSafe), http)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
