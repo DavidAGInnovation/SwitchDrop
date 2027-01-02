@@ -2,7 +2,7 @@
 
 Send games, updates and DLC from your Mac to your Nintendo Switch over USB. Drop files or a folder into SwitchDrop and confirm the whole batch once.
 
-**[Download SwitchDrop v0.3.1 (.dmg)](https://github.com/DavidAGInnovation/SwitchDrop/releases/download/v0.3.1/SwitchDrop.dmg)** · [Release notes](https://github.com/DavidAGInnovation/SwitchDrop/releases/tag/v0.3.1) · [SHA-256 checksum](https://github.com/DavidAGInnovation/SwitchDrop/releases/download/v0.3.1/SwitchDrop.dmg.sha256)
+[Website](https://davidaginnovation.github.io/SwitchDrop/) · **[Download SwitchDrop v0.3.1 (.dmg)](https://github.com/DavidAGInnovation/SwitchDrop/releases/download/v0.3.1/SwitchDrop.dmg)** · [Release notes](https://github.com/DavidAGInnovation/SwitchDrop/releases/tag/v0.3.1) · [SHA-256 checksum](https://github.com/DavidAGInnovation/SwitchDrop/releases/download/v0.3.1/SwitchDrop.dmg.sha256)
 
 Requires an **Apple silicon Mac running macOS 26 or later**. The DMG includes libusb.
 
