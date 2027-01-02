@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import SwitchDrop
 
@@ -21,6 +22,58 @@ final class QueueStoreTests: XCTestCase {
         let queue = Queue(store: store, readInventory: { nil })
         await queue.restore()
         return queue
+    }
+
+    @MainActor
+    func testByteUpdatesOnlyNotifyTheProgressViewAndCheckpointExactCounts() throws {
+        let queue = Queue(store: store)
+        let url = dir.appendingPathComponent("Progress.xci")
+        try Data(repeating: 1, count: 1024).write(to: url)
+        var row = Entry(file: try PackageFile(url))
+        row.submitted = true
+        queue.entries = [row]
+        queue.recordProgress(id: row.id, count: 0, closed: false)
+        let live = try XCTUnwrap(queue.currentEntry?.liveProgress)
+        var queueChanges = 0
+        var progressChanges = 0
+        let queueObserver = queue.objectWillChange.sink { queueChanges += 1 }
+        let progressObserver = live.objectWillChange.sink { progressChanges += 1 }
+        defer { queueObserver.cancel(); progressObserver.cancel() }
+
+        for count in 1...1000 {
+            queue.recordProgress(id: row.id, count: count, closed: false)
+        }
+        queue.recordProgress(id: row.id, count: 1000, closed: false)
+        XCTAssertEqual(queueChanges, 0)
+        XCTAssertEqual(progressChanges, 1000)
+        XCTAssertEqual(queue.currentEntry?.covered, 1000)
+        queue.checkpoint()
+        XCTAssertEqual(try store.load().first?.covered, 1000)
+
+        queue.recordProgress(id: row.id, count: 1024, closed: true)
+        XCTAssertGreaterThan(queueChanges, 0)
+        XCTAssertNil(queue.currentEntry?.liveProgress)
+        XCTAssertEqual(queue.currentEntry?.covered, 1024)
+        XCTAssertEqual(try store.load().first?.covered, 1024)
+        XCTAssertEqual(try store.load().first?.phase, .closed)
+    }
+
+    @MainActor
+    func testInterruptedProgressSurvivesBatchEndAndReopen() throws {
+        let queue = Queue(store: store)
+        let row = try image("Partial")
+        queue.entries = [row]
+        let plan = queue.plan
+        queue.entries[0].submitted = true
+        queue.recordProgress(id: row.id, count: 0, closed: false)
+        queue.recordProgress(id: row.id, count: 1, closed: true)
+        queue.recordProgress(id: row.id, count: 1, closed: false)
+        queue.recordProgress(id: row.id, count: 2, closed: false)
+        XCTAssertTrue(queue.finishBatch(plan))
+        XCTAssertNil(queue.entries[0].liveProgress)
+        XCTAssertEqual(queue.entries[0].state, .stopped)
+        XCTAssertEqual(try store.load().first?.covered, 2)
+        XCTAssertEqual(try store.load().first?.phase, .interrupted)
     }
 
     @MainActor

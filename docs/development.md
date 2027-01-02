@@ -16,7 +16,7 @@ open .build/SwitchDrop.app
 
 For a macOS 26 distribution build, use libraries built for macOS 26 or earlier. Set `OPENSSL_PREFIX` to a compatible OpenSSL 3 prefix if Homebrew targets a newer system. Use the same prefix for builds and tests. For direct SwiftPM builds outside the default Apple silicon Homebrew path, also run `export LIBUSB_PREFIX="$(brew --prefix libusb)"`.
 
-The USB implementation follows [Sphaira 1.1.6](https://github.com/NaGaa95/sphaira/tree/1.1.6). SwitchDrop dynamically links [libusb](https://libusb.info/) under LGPL 2.1 or later. The [v0.4.0 release](https://github.com/DavidAGInnovation/SwitchDrop/releases/tag/v0.4.0) includes the libusb 1.0.30 source archive. You can rebuild the app with a compatible replacement library.
+The USB implementation follows [Sphaira 1.1.6](https://github.com/NaGaa95/sphaira/tree/1.1.6). SwitchDrop dynamically links [libusb](https://libusb.info/) under LGPL 2.1 or later. The [v0.4.1 release](https://github.com/DavidAGInnovation/SwitchDrop/releases/tag/v0.4.1) includes the libusb 1.0.30 source archive. You can rebuild the app with a compatible replacement library.
 
 ## Notarize a release
 

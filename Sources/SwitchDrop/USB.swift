@@ -212,16 +212,20 @@ struct Transfer {
                 throw Problem("Sphaira requested an invalid file range.")
             }
             let count = min(Int(read.c), item.size - Int(offset))
-            let chunk: Data
-            do {
-                try handle.seek(toOffset: offset)
-                guard let block = try handle.read(upToCount: count), block.count == count else {
-                    throw Problem("Couldn’t read \(item.name) completely.")
-                }
-                chunk = block
-            } catch { try? wire.send(Packet(1).encoded); throw error }
-            try wire.send(Packet(0, UInt32(count), chunk.crc).encoded)
-            try wire.send(chunk)
+            // FileHandle can autorelease its NSData on the worker thread.
+            // Drain after each synchronous send, even on a read or USB error.
+            try autoreleasepool {
+                let chunk: Data
+                do {
+                    try handle.seek(toOffset: offset)
+                    guard let block = try handle.read(upToCount: count), block.count == count else {
+                        throw Problem("Couldn’t read \(item.name) completely.")
+                    }
+                    chunk = block
+                } catch { try? wire.send(Packet(1).encoded); throw error }
+                try wire.send(Packet(0, UInt32(count), chunk.crc).encoded)
+                try wire.send(chunk)
+            }
             missing.remove(integersIn: Int(offset)..<(Int(offset) + count))
             if last.duration(to: .now) >= .milliseconds(100) {
                 progress(item.id, total - missing.count, false)

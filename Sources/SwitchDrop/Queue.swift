@@ -5,10 +5,26 @@ func bytes(_ n: Int) -> String {
     ByteCountFormatter.string(fromByteCount: Int64(n), countStyle: .file)
 }
 
+// Only the progress display observes byte changes. The queue publishes when
+// a package opens or closes, so the table doesn't rebuild on every USB tick.
+final class TransferProgress: ObservableObject {
+    @Published fileprivate(set) var covered: Int
+
+    init(_ count: Int) { covered = count }
+}
+
 struct Entry: Identifiable {
     let file: PackageFile
     var id: UUID { file.id }
-    var covered = 0
+    private var savedCovered = 0
+    fileprivate(set) var liveProgress: TransferProgress?
+    var covered: Int {
+        get { liveProgress?.covered ?? savedCovered }
+        set {
+            savedCovered = newValue
+            liveProgress = nil
+        }
+    }
     var opened = false
     var closed = false
     var submitted = false
@@ -554,14 +570,8 @@ struct InstallPlan: Equatable {
                 }
             }) { id, count, closed in
                 DispatchQueue.main.async {
-                    guard self.acceptingProgress, let i = self.entries.firstIndex(where: { $0.id == id }) else { return }
-                    self.current = id
-                    let boundary = !self.entries[i].opened || self.entries[i].closed != closed
-                    self.entries[i].opened = true
-                    self.entries[i].covered = count
-                    self.entries[i].closed = closed
-                    if boundary { self.checkpoint() }
-                    self.note = closed ? "Waiting for Sphaira…" : "Sending package"
+                    guard self.acceptingProgress else { return }
+                    self.recordProgress(id: id, count: count, closed: closed)
                 }
             }
             try await transfer.run()
@@ -585,6 +595,27 @@ struct InstallPlan: Equatable {
         }
     }
 
+    func recordProgress(id: UUID, count: Int, closed: Bool) {
+        guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
+        if !closed, let progress = entries[i].liveProgress {
+            if progress.covered != count { progress.covered = count }
+            return
+        }
+
+        var row = entries[i]
+        row.opened = true
+        row.closed = closed
+        if closed {
+            row.covered = count
+        } else {
+            row.liveProgress = TransferProgress(count)
+        }
+        entries[i] = row
+        if current != id { current = id }
+        note = closed ? "Waiting for Sphaira…" : "Sending package"
+        checkpoint()
+    }
+
     @discardableResult
     func finishBatch(_ approved: InstallPlan) -> Bool {
         acceptingProgress = false
@@ -592,6 +623,8 @@ struct InstallPlan: Equatable {
         // Keep completed work out of the next batch even if that check fails.
         let hadRequests = entries.contains { $0.submitted && !$0.finished && $0.opened }
         for i in entries.indices where entries[i].submitted && !entries[i].finished {
+            // Cancellation and read errors can end a batch without a close.
+            if let progress = entries[i].liveProgress { entries[i].covered = progress.covered }
             if hadRequests && (entries[i].opened || approved.waiting[entries[i].id] == nil) {
                 entries[i].finished = true
             } else {

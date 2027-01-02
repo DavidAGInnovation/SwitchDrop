@@ -36,6 +36,27 @@ import AppKit
     }
 }
 
+private struct PackageProgressView: View {
+    let name: String
+    let total: Int
+    @ObservedObject var progress: TransferProgress
+
+    init(entry: Entry) {
+        name = entry.file.name
+        total = entry.file.required.count
+        progress = entry.liveProgress ?? TransferProgress(entry.covered)
+    }
+
+    var body: some View {
+        HStack {
+            Text(name).truncationMode(.middle).lineLimit(1)
+            Spacer()
+            Text("\(bytes(progress.covered)) of \(bytes(total))").monospacedDigit()
+        }.font(.callout)
+        ProgressView(value: Double(progress.covered), total: Double(total))
+    }
+}
+
 struct MainWindow: View {
     @ObservedObject var q: Queue
     @ObservedObject var updater: CatalogUpdater
@@ -214,12 +235,7 @@ struct MainWindow: View {
         VStack(alignment: .leading, spacing: 10) {
             if q.sending {
                 if let e = q.currentEntry {
-                    HStack {
-                        Text(e.file.name).truncationMode(.middle).lineLimit(1)
-                        Spacer()
-                        Text("\(bytes(e.covered)) of \(bytes(e.file.required.count))").monospacedDigit()
-                    }.font(.callout)
-                    ProgressView(value: Double(e.covered), total: Double(e.file.required.count))
+                    PackageProgressView(entry: e)
                 } else { ProgressView().progressViewStyle(.linear) }
             }
             HStack(spacing: 12) {

@@ -2,7 +2,7 @@
 
 Send games, updates and DLC from your Mac to your Nintendo Switch over USB. Drop files or a folder into SwitchDrop and confirm the whole batch once.
 
-[Website](https://davidaginnovation.github.io/SwitchDrop/) · **[Download SwitchDrop v0.4.0 (.dmg)](https://github.com/DavidAGInnovation/SwitchDrop/releases/download/v0.4.0/SwitchDrop.dmg)** · [Release notes](https://github.com/DavidAGInnovation/SwitchDrop/releases/tag/v0.4.0) · [SHA-256 checksum](https://github.com/DavidAGInnovation/SwitchDrop/releases/download/v0.4.0/SwitchDrop.dmg.sha256)
+[Website](https://davidaginnovation.github.io/SwitchDrop/) · **[Download SwitchDrop v0.4.1 (.dmg)](https://github.com/DavidAGInnovation/SwitchDrop/releases/download/v0.4.1/SwitchDrop.dmg)** · [Release notes](https://github.com/DavidAGInnovation/SwitchDrop/releases/tag/v0.4.1) · [SHA-256 checksum](https://github.com/DavidAGInnovation/SwitchDrop/releases/download/v0.4.1/SwitchDrop.dmg.sha256)
 
 Requires an **Apple silicon Mac running macOS 26 or later**. The DMG includes libusb.
 
@@ -14,13 +14,13 @@ Requires an **Apple silicon Mac running macOS 26 or later**. The DMG includes li
 
 The SwitchDrop app and disk image are both signed with Developer ID and notarized by Apple.
 
-1. [Download SwitchDrop.dmg](https://github.com/DavidAGInnovation/SwitchDrop/releases/download/v0.4.0/SwitchDrop.dmg). If you’re updating, finish any transfers and quit SwitchDrop.
+1. [Download SwitchDrop.dmg](https://github.com/DavidAGInnovation/SwitchDrop/releases/download/v0.4.1/SwitchDrop.dmg). If you’re updating, finish any transfers and quit SwitchDrop.
 2. Open the disk image and drag **SwitchDrop** into **Applications**. If you already have a copy in your personal Applications folder, replace it there.
 3. Eject the disk image and open **SwitchDrop** from Applications.
 
 ### Verify the download
 
-To check the download before opening it, save the DMG and its [SHA-256 checksum](https://github.com/DavidAGInnovation/SwitchDrop/releases/download/v0.4.0/SwitchDrop.dmg.sha256) in Downloads with their original filenames. Run these commands in Terminal.
+To check the download before opening it, save the DMG and its [SHA-256 checksum](https://github.com/DavidAGInnovation/SwitchDrop/releases/download/v0.4.1/SwitchDrop.dmg.sha256) in Downloads with their original filenames. Run these commands in Terminal.
 
 ```sh
 cd ~/Downloads

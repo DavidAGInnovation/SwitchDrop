@@ -291,6 +291,46 @@ final class TransferTests: XCTestCase {
         XCTAssertEqual(row.state, .missing)
     }
 
+    func testReadingManyChunksKeepsLiveAllocationsBounded() async throws {
+        // Unlike SimulatedSwitch, discard sent buffers just as the real USB
+        // receiver does. Measure while the transfer is still on the same task.
+        final class Sink: Wire {
+            var commands: ArraySlice<Packet>
+            var samples: [Int] = []
+            let size = 4 << 20
+
+            init() {
+                let chunk = UInt32(size)
+                let reads = (0..<32).map { Packet(0, UInt32($0) * chunk, chunk) }
+                commands = ([Packet(), Packet(1)] + reads + [Packet(), Packet()])[...]
+            }
+
+            func receive(greeting: Bool) throws -> Data {
+                try XCTUnwrap(commands.popFirst()).encoded
+            }
+
+            func send(_ bytes: Data) {
+                guard bytes.count == size else { return }
+                var stats = malloc_statistics_t()
+                malloc_zone_statistics(nil, &stats)
+                samples.append(stats.size_in_use)
+            }
+        }
+
+        let sink = Sink()
+        let url = dir.appendingPathComponent("Stream.xci")
+        try Data().write(to: url)
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.truncate(atOffset: UInt64(32 * sink.size))
+        try handle.close()
+        let file = try PackageFile(url)
+        try await Transfer(wire: sink, files: [file]) { _, _, _ in }.run()
+        XCTAssertEqual(sink.samples.count, 32)
+        let growth = try XCTUnwrap(sink.samples.max()) - XCTUnwrap(sink.samples.first)
+        print("Peak live allocation growth in bytes:", growth)
+        XCTAssertLessThan(growth, 4 * sink.size)
+    }
+
     func testLargeCartridgeSizeAndOffset() async throws {
         let url = dir.appendingPathComponent("Cart.xci")
         try Data().write(to: url)
