@@ -12,7 +12,7 @@ Requires an **Apple silicon Mac running macOS 26 or later**. The DMG includes li
 
 ## Install SwitchDrop on your Mac
 
-SwitchDrop v0.4.0 was signed with Developer ID. Apple notarized both the app and the disk image.
+The SwitchDrop app and disk image are both signed with Developer ID and notarized by Apple.
 
 1. [Download SwitchDrop.dmg](https://github.com/DavidAGInnovation/SwitchDrop/releases/download/v0.4.0/SwitchDrop.dmg). If you’re updating, finish any transfers and quit SwitchDrop.
 2. Open the disk image and drag **SwitchDrop** into **Applications**. If you already have a copy in your personal Applications folder, replace it there.
