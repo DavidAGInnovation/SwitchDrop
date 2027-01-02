@@ -12,16 +12,15 @@ Requires an **Apple silicon Mac running macOS 26 or later**. The DMG includes li
 
 ## Install SwitchDrop on your Mac
 
-1. Download **SwitchDrop.dmg**. If you’re updating, finish any transfers and quit SwitchDrop.
+SwitchDrop v0.3.1 was signed with Developer ID. Apple notarized both the app and the disk image.
+
+1. [Download SwitchDrop.dmg](https://github.com/DavidAGInnovation/SwitchDrop/releases/download/v0.3.1/SwitchDrop.dmg). If you’re updating, finish any transfers and quit SwitchDrop.
 2. Open the disk image and drag **SwitchDrop** into **Applications**. If you already have a copy in your personal Applications folder, replace it there.
 3. Eject the disk image and open **SwitchDrop** from Applications.
 
-**First launch.** The disk image and app were signed with Developer ID. Apple hasn’t notarized v0.3.1, so macOS may block either one.
+### Verify the download
 
-<details>
-<summary>Verify the download and handle a first-launch warning</summary>
-
-Save the DMG and checksum file in Downloads with their original filenames. Run these commands in Terminal.
+To check the download before opening it, save the DMG and its [SHA-256 checksum](https://github.com/DavidAGInnovation/SwitchDrop/releases/download/v0.3.1/SwitchDrop.dmg.sha256) in Downloads with their original filenames. Run these commands in Terminal.
 
 ```sh
 cd ~/Downloads
@@ -30,9 +29,7 @@ shasum -a 256 -c SwitchDrop.dmg.sha256
 
 Look for `SwitchDrop.dmg: OK`. **Stop if the checksum differs or macOS reports damage or malware.**
 
-If macOS can’t verify the app, review [Apple’s guidance](https://support.apple.com/en-us/102445). After a blocked attempt, use **System Settings → Privacy & Security → Open Anyway** only if the checksum matches and you trust the download.
-
-</details>
+If you downloaded v0.3.1 before notarization, download the current DMG and checksum together. Adding Apple’s tickets changed the disk image’s checksum. The app version is the same.
 
 ## Send your first batch
 

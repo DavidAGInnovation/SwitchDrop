@@ -18,6 +18,18 @@ For a macOS 26 distribution build, use libraries built for macOS 26 or earlier. 
 
 The USB implementation follows [Sphaira 1.1.6](https://github.com/NaGaa95/sphaira/tree/1.1.6). SwitchDrop dynamically links [libusb](https://libusb.info/) under LGPL 2.1 or later. The [v0.3.1 release](https://github.com/DavidAGInnovation/SwitchDrop/releases/tag/v0.3.1) includes the libusb 1.0.30 source archive. You can rebuild the app with a compatible replacement library.
 
+## Notarize a release
+
+For distribution, sign the bundled libusb library first, then the app, using Developer ID Application, a secure timestamp and the hardened runtime. Keep the signing team’s `notarytool` profile in Keychain.
+
+1. Archive the signed app with `ditto -c -k --keepParent SwitchDrop.app SwitchDrop.zip`. Submit the ZIP with `xcrun notarytool submit SwitchDrop.zip --keychain-profile "$NOTARY_PROFILE" --wait`. Check for `Accepted` and review the submission log.
+2. Run `xcrun stapler staple SwitchDrop.app` before packaging it. Build the DMG from that app and sign the DMG with the same Developer ID and a secure timestamp.
+3. Submit the signed DMG with the same command, replacing `SwitchDrop.zip` with `SwitchDrop.dmg`. After acceptance, review the log and run `xcrun stapler staple SwitchDrop.dmg`.
+4. Validate both tickets with `xcrun stapler validate` on the DMG and the app inside it. Check the DMG with `spctl --assess --type open --context context:primary-signature -vv SwitchDrop.dmg` and the mounted app with `syspolicy_check distribution`.
+5. Generate `shasum -a 256 SwitchDrop.dmg > SwitchDrop.dmg.sha256` after stapling. Publish the DMG and checksum together and verify a fresh download.
+
+See [Apple’s notarization guide](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow) for profile setup and submission logs.
+
 ## Run tests
 
 ```sh
