@@ -234,6 +234,37 @@ final class TransferTests: XCTestCase {
         XCTAssertThrowsError(try PackageFile(url))
     }
 
+    func testRegionTagBetweenIDAndVersionVerifiesInstalledPackage() throws {
+        let id: UInt64 = 0x0100ABF008968000
+        let file = try PackageFile(package("Sample Game [0100ABF008968000][US][v0](Base).nsp"))
+        var row = Entry(file: file)
+        row.submitted = true
+        row.finished = true
+        row.opened = true
+        row.closed = true
+        row.covered = file.required.count
+        XCTAssertEqual(row.state, .sent)
+        XCTAssertEqual(row.displayName, "Sample Game")
+        XCTAssertTrue(row.caption.hasSuffix("v0"))
+
+        var inventory = Inventory()
+        inventory.titles.insert(Title(id: id, version: 1))
+        row.check(inventory)
+        XCTAssertEqual(row.state, .missing)
+        inventory.titles.insert(Title(id: id, version: 0))
+        row.check(inventory)
+        XCTAssertEqual(row.state, .verified)
+    }
+
+    func testFilenameRequiresUnambiguousIDAndVersion() {
+        let id = "[0100abf008968000]"
+        XCTAssertEqual(Title(filename: "\(id) [USA] [V42].nsp"), Title(id: 0x0100ABF008968000, version: 42))
+        for tags in ["\(id)[US]", "\(id)[US][v4294967296]", "\(id)[US][v1][v2]",
+                     "[0100000000000000]\(id)[US][v0]", "\(id) other title [v0]"] {
+            XCTAssertNil(Title(filename: tags + ".nsp"), tags)
+        }
+    }
+
     func testIdentityAndOutcomes() throws {
         let file = try PackageFile(package())
         XCTAssertEqual(file.title, Title(id: 0x0100000011D90800, version: 393216))

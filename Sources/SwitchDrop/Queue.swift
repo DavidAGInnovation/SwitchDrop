@@ -15,6 +15,9 @@ struct Entry: Identifiable {
     var finished = false
     var match: Bool? = nil
     var before: Bool? = nil
+    // A previous launch's confirmation keeps completed rows out of Retry
+    // when the Switch is offline. A fresh negative check supersedes it.
+    var restoredConfirmation = false
     private(set) var cnmtTitle: Title?
     var requiredGame: UInt64? { cnmtTitle.flatMap { PackageFile.dlcBase($0.id) } ?? file.requiredGame }
     var installOrder: Int {
@@ -34,6 +37,7 @@ struct Entry: Identifiable {
         alternateMatch = false
         match = nil
         cnmtTitle = file.identifiedDLC(using: inventory)
+        guard block != .source else { return }
         guard let inventory, let title = cnmtTitle ?? file.title else { return }
         if let id = file.conflictingID {
             alternateMatch = inventory.titles.contains(Title(id: id, version: title.version))
@@ -41,9 +45,11 @@ struct Entry: Identifiable {
             // A completed transfer can still be checked when the base list is unavailable.
             match = inventory.match(title)
         }
+        if match == false { restoredConfirmation = false }
     }
 
     enum State: String {
+        case source = "Check file"
         case older = "Older version"
         case waiting = "After game", invalid = "Invalid package", inconsistent = "ID conflict"
         case ready = "Queued", matched = "On Switch", active = "Sending", sent = "Sent"
@@ -82,9 +88,11 @@ struct Entry: Identifiable {
     }
 
     var state: State {
+        if submitted && block == .source { return .source }
         if submitted && !opened && !finished && block == .missing { return .waiting }
         if !submitted, let block {
             switch block {
+            case .source: return .source
             case .older: return .older
             case .invalidContent: return .invalid
             case .inconsistent: return .inconsistent
@@ -100,6 +108,7 @@ struct Entry: Identifiable {
         if !submitted { return match == true ? .matched : .ready }
         if !finished && !closed { return opened ? .active : .ready }
         if match == true { return before == true ? .existing : .verified }
+        if match == nil && restoredConfirmation { return .previouslySeen }
         if !opened { return .untouched }
         if !closed { return .stopped }
         if match == false { return .missing }
@@ -107,9 +116,29 @@ struct Entry: Identifiable {
         return covered == file.required.count ? .sent : .partial
     }
 
+    var canRetry: Bool {
+        guard submitted, finished else { return false }
+        switch state {
+        case .stopped, .untouched, .partial: return true
+        case .missing: return covered < file.required.count
+        default: return false
+        }
+    }
+
+    mutating func requeue() {
+        // Keep the file identity and the latest inventory and edition checks.
+        covered = 0
+        opened = false
+        closed = false
+        submitted = false
+        finished = false
+        before = nil
+        restoredConfirmation = false
+    }
+
     var displayName: String {
         let base = file.url.deletingPathExtension().lastPathComponent
-        guard file.title != nil, let tag = base.firstMatch(of: #/(?i)\[[0-9a-f]{16}\]\s*\[v[0-9]+\]/#) else { return base }
+        guard file.title != nil, let tag = base.firstMatch(of: Title.idTag) else { return base }
         let name = String(base[..<tag.range.lowerBound]).trimmingCharacters(in: .whitespaces)
         if let split = name.range(of: " — ") {
             let game = name[..<split.lowerBound]
@@ -153,8 +182,9 @@ struct Entry: Identifiable {
             lines.append(String(format: "Package directory ID %016llX differs from the filename.", other))
             if alternateMatch { lines.append("The alternate ID and version appear on the paired Switch.") }
         }
-        if !submitted, let block {
+        if let block, !submitted || block == .source {
             switch block {
+            case .source: return "\(file.url.path)\n\(file.unavailableReason ?? "File unavailable.")"
             case .older: lines.append("The paired Switch already has a newer version of this update or DLC.")
             case .invalidContent: lines.append("The archives don’t match the catalog entry for this CNMT. Check the original package.")
             case .inconsistent: lines.append("The archive, package directory or independent records disagree about the DLC. Check the package and edition.")
@@ -172,7 +202,7 @@ struct Entry: Identifiable {
             }
             if let base = requiredGame { lines.append(String(format: "Required game ID %016llX", base)) }
         }
-        if state == .previouslySeen { lines.append("Matched before transfer. Current installation unconfirmed.") }
+        if state == .previouslySeen { lines.append("Matched a previous inventory. Current installation unconfirmed.") }
         if state == .partial { lines.append("Sphaira read only part of the package. Installation unconfirmed.") }
         if cnmtTitle == nil && match == true { lines.append("Filename ID and version match the paired Switch inventory.") }
         else if match == false { lines.append("No exact ID and version match in the paired inventory.") }
@@ -197,8 +227,69 @@ struct InstallPlan: Equatable {
     @Published var showCatalog = false
     @Published var entries = [Entry]()
 
-    init(updater: CatalogUpdater? = nil) {
+    private let store: QueueStore?
+    private let readInventory: () async throws -> Inventory?
+    private var needsRestore = false
+    init(updater: CatalogUpdater? = nil, store: QueueStore? = nil,
+         readInventory: @escaping () async throws -> Inventory? = {
+             guard Inventory.paired else { return nil }
+             return try await Inventory.fetch()
+         }) {
         self.updater = updater ?? CatalogUpdater()
+        self.store = store
+        self.readInventory = readInventory
+        if let store, FileManager.default.fileExists(atPath: store.url.path) {
+            needsRestore = true
+            importing = true
+        }
+    }
+
+    func checkpoint() {
+        guard let store, !needsRestore, !importing else { return }
+        do {
+            try store.save(entries)
+        } catch {
+            message = "Couldn’t save the queue. Keep SwitchDrop open until you’ve reviewed your files.\n\n\(error.localizedDescription)"
+        }
+    }
+
+    func restore() async {
+        guard needsRestore, let store else { return }
+        needsRestore = false
+        do {
+            let records = try store.load()
+            entries = await readFiles(records)
+        } catch {
+            message = "Couldn’t restore the saved queue.\n\n\(error.localizedDescription)"
+            importing = false
+            return
+        }
+        importing = false
+        await verify()
+    }
+
+    private func readFiles(_ records: [SavedPackage]) async -> [Entry] {
+        let catalog = catalogForImport()
+        return await Task.detached(priority: .userInitiated) {
+            let verifier = NCAVerifier.local
+            return records.map { $0.restore(catalog: catalog, verifier: verifier) }
+        }.value
+    }
+
+    var hasUnavailableFiles: Bool { entries.contains { $0.block == .source } }
+
+    func checkFiles() async {
+        guard !busy, !confirm, hasUnavailableFiles else { return }
+        importing = true
+        let missing = entries.indices.filter { entries[$0].block == .source }
+        let records = missing.map { SavedPackage(entries[$0]) }
+        let replacements = await readFiles(records)
+        for (i, row) in zip(missing, replacements) {
+            selection.remove(entries[i].id)
+            entries[i] = row
+        }
+        importing = false
+        await verify()
     }
 
     // Keep every import in one queue on the same catalog, even if a download
@@ -240,6 +331,7 @@ struct InstallPlan: Equatable {
     private var worker: Task<Void, Error>?
     private var acceptingProgress = false
     var busy: Bool { importing || checking || sending }
+    var hasUnfinishedTransfers: Bool { entries.contains(where: \.canRetry) }
     var pending: [Entry] { entries.filter { !$0.submitted } }
     var eligible: [Entry] { pending.filter { $0.block == nil } }
     // A queued base is a scheduling hint only. The inventory remains the
@@ -340,6 +432,7 @@ struct InstallPlan: Equatable {
             importing = false
             if !fresh.isEmpty {
                 note = ""
+                checkpoint()
                 await verify()
             }
         }
@@ -350,27 +443,57 @@ struct InstallPlan: Equatable {
         entries.removeAll { ids.contains($0.id) }
         selection.subtract(ids)
         if entries.isEmpty { note = ""; inventoryError = ""; inventoryOK = false }
+        checkpoint()
+    }
+
+    func retry() async {
+        guard !busy, !confirm else { return }
+        let files = entries.filter(\.canRetry).map(\.file)
+        guard !files.isEmpty else { return }
+
+        // A disconnected source drive can cause the interruption. Preserve the
+        // entire result list until the original files are readable again.
+        do {
+            importing = true
+            defer { importing = false }
+            try await Task.detached(priority: .userInitiated) {
+                for file in files { try file.open().close() }
+            }.value
+        } catch {
+            message = "Couldn’t retry. Check that the source drive is connected and the files are available.\n\n\(error.localizedDescription)"
+            return
+        }
+
+        let ids = Set(files.map(\.id))
+        reviewed = nil
+        for i in entries.indices where ids.contains(entries[i].id) {
+            entries[i].requeue()
+        }
+        note = files.count == 1 ? "1 package queued for retry." : "\(files.count) packages queued for retry."
+        checkpoint()
+        // Never fold unrelated pending files into a Retry confirmation.
+        if ids.isSuperset(of: plan.ids) { requestConfirmation() }
     }
 
     @discardableResult
     func verify() async -> Inventory? {
         guard !busy, !entries.isEmpty else { return nil }
-        guard Inventory.paired else {
-            inventoryError = ""
-            inventoryOK = false
-            for i in entries.indices { entries[i].check(nil) }
-            return nil
-        }
         checking = true
         defer { checking = false }
         do {
-            let inventory = try await Inventory.fetch()
+            guard let inventory = try await readInventory() else {
+                inventoryError = ""
+                inventoryOK = false
+                for i in entries.indices { entries[i].check(nil) }
+                return nil
+            }
             for i in entries.indices {
                 entries[i].check(inventory)
             }
             inventoryError = inventory.warning
             released = inventory.usbReleased
             inventoryOK = true
+            if entries.contains(where: \.submitted) { checkpoint() }
             return inventory
         } catch {
             for i in entries.indices { entries[i].check(nil) }
@@ -418,6 +541,7 @@ struct InstallPlan: Equatable {
             entries[i].match = nil
             entries[i].submitted = true
         }
+        checkpoint()
         inventoryError = ""
         let task = Task.detached(priority: .userInitiated) { [self] in
             let check = inventory?.gameReader.map { GameCheck(read: $0) }
@@ -432,9 +556,11 @@ struct InstallPlan: Equatable {
                 DispatchQueue.main.async {
                     guard self.acceptingProgress, let i = self.entries.firstIndex(where: { $0.id == id }) else { return }
                     self.current = id
+                    let boundary = !self.entries[i].opened || self.entries[i].closed != closed
                     self.entries[i].opened = true
                     self.entries[i].covered = count
                     self.entries[i].closed = closed
+                    if boundary { self.checkpoint() }
                     self.note = closed ? "Waiting for Sphaira…" : "Sending package"
                 }
             }
@@ -477,6 +603,7 @@ struct InstallPlan: Equatable {
         worker = nil
         sending = false
         stopping = false
+        checkpoint()
         return hadRequests
     }
 }

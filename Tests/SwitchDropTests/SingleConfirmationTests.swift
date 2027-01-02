@@ -128,6 +128,94 @@ final class SingleConfirmationTests: XCTestCase {
     }
 
     @MainActor
+    func testRetryAfterDisconnectKeepsCompletedTransfersAndMatches() async throws {
+        let queue = Queue()
+        let files = try ["0100000000000000", "0100000000002000", "0100000000004000",
+                         "0100000000006000"].map(image)
+        queue.entries = files.map(Entry.init)
+        let approved = queue.plan
+        for i in queue.entries.indices { queue.entries[i].submitted = true }
+        queue.entries[0].opened = true
+        queue.entries[0].covered = files[0].required.count
+        queue.entries[0].closed = true
+        queue.entries[1].opened = true
+        queue.entries[1].covered = 1
+        queue.entries[1].before = false
+        XCTAssertTrue(queue.finishBatch(approved))
+        queue.entries[3].match = true
+        XCTAssertEqual(queue.entries.map(\.state), [.sent, .stopped, .untouched, .verified])
+        XCTAssertTrue(queue.pending.isEmpty)
+        XCTAssertTrue(queue.hasUnfinishedTransfers)
+
+        await queue.retry()
+        XCTAssertEqual(queue.entries.map(\.id), files.map(\.id))
+        XCTAssertEqual(queue.entries.map(\.state), [.sent, .ready, .ready, .verified])
+        XCTAssertEqual(queue.plan.ids, [files[1].id, files[2].id])
+        XCTAssertNil(queue.entries[1].before)
+        XCTAssertEqual(queue.entries[1].covered, 0)
+        XCTAssertFalse(queue.entries[1].opened)
+        XCTAssertFalse(queue.entries[1].finished)
+        XCTAssertFalse(queue.hasUnfinishedTransfers)
+        XCTAssertFalse(queue.confirm)
+        XCTAssertFalse(queue.busy)
+        queue.device = .sphaira
+        XCTAssertTrue(queue.canStart)
+    }
+
+    @MainActor
+    func testRetryChecksSourceBeforeChangingResultsAndRequestsConfirmation() async throws {
+        let queue = Queue()
+        queue.device = .sphaira
+        let file = try image("0100000000000000")
+        var partial = Entry(file: file)
+        partial.submitted = true
+        partial.opened = true
+        partial.closed = true
+        partial.finished = true
+        queue.entries = [partial]
+        let offline = dir.appendingPathComponent("offline")
+        try FileManager.default.moveItem(at: file.url, to: offline)
+        await queue.retry()
+        XCTAssertNotNil(queue.message)
+        XCTAssertFalse(queue.busy)
+        XCTAssertFalse(queue.confirm)
+        XCTAssertEqual(queue.entries[0].state, .partial)
+        XCTAssertTrue(queue.hasUnfinishedTransfers)
+
+        queue.message = nil
+        try FileManager.default.moveItem(at: offline, to: file.url)
+        await queue.retry()
+        XCTAssertTrue(queue.confirm)
+        XCTAssertFalse(queue.sending)
+        XCTAssertFalse(queue.entries[0].closed)
+        XCTAssertEqual(queue.plan.ids, [file.id])
+    }
+
+    @MainActor
+    func testRetryRespectsBusyQueueAndRestoresWaitingDLCWithoutAutoConfirmingOtherFiles() async throws {
+        let queue = Queue()
+        queue.device = .sphaira
+        let game = try image("0100000000000000")
+        var item = Entry(file: try dlc("1001"))
+        item.check(Inventory())
+        queue.entries = [Entry(file: game), item]
+        let approved = queue.plan
+        for i in queue.entries.indices { queue.entries[i].submitted = true }
+        queue.entries[0].opened = true
+        XCTAssertTrue(queue.finishBatch(approved))
+        let extra = try image("0100000000002000")
+        queue.entries.append(Entry(file: extra))
+        queue.checking = true
+        await queue.retry()
+        XCTAssertEqual(queue.entries[0].state, .stopped)
+        queue.checking = false
+        await queue.retry()
+        XCTAssertFalse(queue.confirm)
+        XCTAssertEqual(queue.plan.ids, [game.id, extra.id, item.id])
+        XCTAssertEqual(queue.plan.waiting, [item.id: gameID])
+    }
+
+    @MainActor
     func testFailedVerificationKeepsOnlyUnopenedDLCQueued() throws {
         let queue = Queue()
         let game = try image("0100000000000000")

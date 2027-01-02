@@ -26,9 +26,13 @@ If you see **USB not ready**, connect just one Switch with a USB data cable, qui
 
 ## Review the queue
 
+SwitchDrop saves the queue locally in `~/Library/Application Support/SwitchDrop/Queue-v1.plist`. It remembers file paths, file metadata, order and transfer results. The original files stay where you put them. **Clear List** removes the saved queue.
+
+On reopening, SwitchDrop checks the files again. If you see **Check file**, reconnect the original drive and click **Check Files**. Hover over the row for the path and details. If the file changed, remove it and add it again. A transfer that was running when you quit appears as **Interrupted**. Choose **Retry** to restart it. SwitchDrop always asks for confirmation before sending files.
+
 SwitchDrop searches folders recursively. Press **Delete** to remove selected rows or click **Remove Matches** to leave out exact inventory matches. Matches stay in the batch unless you remove them. Removing rows leaves the original files and installed titles untouched.
 
-For filename matching, include a single title ID and numeric version together, such as `[0100000011D90800][v393216]`. **On Switch** means the paired inventory already contains that ID and version, identified from the filename or [package metadata](#how-switchdrop-identifies-dlc).
+For filename matching, include one title ID followed by one numeric version, such as `[0100000011D90800][v393216]`. Two- or three-letter region tags can appear between them, as in `[0100ABF008968000][US][v0]`. **On Switch** means the paired inventory already contains that ID and version, identified from the filename or [package metadata](#how-switchdrop-identifies-dlc).
 
 An incomplete game list can still confirm a match. A missing entry in an incomplete list is inconclusive. SwitchDrop checks DLC on the SD card and internal storage separately and accepts each storage location only when all pages agree.
 
@@ -64,16 +68,18 @@ Blocked files stay in the queue and are excluded from confirmation. Hover over t
 
 Check **Installed** and **Failed** in Sphaira before disconnecting. Press **⌘.** to cancel. Completed installations stay in place, and SwitchDrop never automatically resends a batch.
 
+Choose **Retry** to queue interrupted, unrequested or partially read packages again from the beginning. Reconnect any external drive first. SwitchDrop keeps completed transfers and confirmed matches out of the retry. If USB is ready and only the retried files need approval, the confirmation opens immediately. Otherwise, review the queue and choose **Install…** when ready.
+
 | Status | Meaning |
 | --- | --- |
 | **Sent** | Sphaira received all expected data. Installation is unconfirmed. |
 | **Verified** | The paired inventory contains the exact title ID and version after the session. |
 | **Already present** | The ID and version matched both before and after the batch. |
-| **Seen before** | The version matched before the transfer, but the latest check was inconclusive. |
+| **Seen before** | The version matched a previous inventory, but the latest check was inconclusive. |
 | **Unverified** | Sphaira read only part of the package and SwitchDrop couldn’t confirm a current match. |
 | **Not requested** | Sphaira never opened the file. |
 | **Check on Switch** | The post-transfer inventory showed no exact match. Check Sphaira for the result. |
-| **Interrupted** | Sphaira opened the file but didn’t send a close request. Check the console before adding it again. |
+| **Interrupted** | Sphaira opened the file but didn’t send a close request. Check the console before choosing **Retry**. |
 
 For NSP and NSZ, SwitchDrop counts the PFS0 header and declared payloads, excluding padding. For XCI and XCZ it counts the entire image. Repeated reads count once. An inventory match alone can’t establish which console received a file, whether its contents match its name or whether it’s licensed or playable.
 

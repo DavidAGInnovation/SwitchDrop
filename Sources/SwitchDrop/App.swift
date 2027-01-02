@@ -2,12 +2,18 @@ import SwiftUI
 import AppKit
 
 @main struct SwitchDropApp: App {
-    @StateObject private var queue = Queue()
+    @StateObject private var queue = Queue(store: .standard)
     var body: some Scene {
         Window("SwitchDrop", id: "main") {
             MainWindow(q: queue, updater: queue.updater)
                 .frame(minWidth: 620, minHeight: 450)
-                .task { await queue.monitor() }
+                .task {
+                    await queue.restore()
+                    await queue.monitor()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    if queue.sending { queue.checkpoint() }
+                }
                 .interactiveDismissDisabled(queue.sending)
         }
         .defaultSize(width: 780, height: 548)
@@ -16,6 +22,8 @@ import AppKit
             CommandGroup(replacing: .newItem) {
                 Button("Add Packages…", action: queue.choose).keyboardShortcut("o").disabled(queue.busy)
                 Button("Install…") { queue.requestConfirmation() }.keyboardShortcut(.return).disabled(!queue.canStart)
+                Button("Retry") { Task { await queue.retry() } }
+                    .disabled(queue.busy || !queue.hasUnfinishedTransfers)
                 Button("Cancel Transfer", action: queue.cancel).keyboardShortcut(".").disabled(!queue.sending)
             }
             CommandGroup(after: .appInfo) {
@@ -72,6 +80,8 @@ struct MainWindow: View {
                     Divider()
                     Button("Remove Matches", systemImage: "checkmark.circle") { q.remove(q.matches) }
                         .disabled(q.busy || q.matches.isEmpty)
+                    Button("Retry", systemImage: "arrow.clockwise") { Task { await q.retry() } }
+                        .disabled(q.busy || !q.hasUnfinishedTransfers)
                     Button("Clear List", systemImage: "xmark.circle") { q.remove(Set(q.entries.map(\.id))) }
                         .disabled(q.busy || q.entries.isEmpty)
                     Divider()
@@ -194,6 +204,12 @@ struct MainWindow: View {
         .onDeleteCommand { q.remove(q.selection) }
     }
 
+    var retryButton: some View {
+        Button("Retry") { Task { await q.retry() } }
+            .disabled(q.busy)
+            .help("Queue unfinished transfers again from the beginning. Completed packages stay in the list.")
+    }
+
     var footer: some View {
         VStack(alignment: .leading, spacing: 10) {
             if q.sending {
@@ -233,6 +249,13 @@ struct MainWindow: View {
                     } else {
                         Button("Clear List") { q.remove(Set(q.entries.map(\.id))) }.disabled(q.busy)
                     }
+                    if q.hasUnfinishedTransfers {
+                        if q.canStart {
+                            retryButton
+                        } else {
+                            retryButton.buttonStyle(.borderedProminent).controlSize(.large)
+                        }
+                    }
                     if !q.pending.isEmpty {
                         Button("Install…") { q.requestConfirmation() }
                             .buttonStyle(.borderedProminent).controlSize(.large).disabled(!q.canStart)
@@ -242,6 +265,14 @@ struct MainWindow: View {
             if !q.busy && !q.inventoryError.isEmpty {
                 Label(q.inventoryError, systemImage: "wifi.exclamationmark")
                     .font(.callout).foregroundStyle(.secondary)
+            }
+            if !q.busy && q.hasUnavailableFiles {
+                HStack {
+                    Label("Reconnect the source drive or check the flagged files.", systemImage: "externaldrive.badge.exclamationmark")
+                        .font(.callout).foregroundStyle(.orange)
+                    Spacer()
+                    Button("Check Files") { Task { await q.checkFiles() } }
+                }
             }
             if !q.busy && !q.waitingMessage.isEmpty {
                 Label(q.waitingMessage, systemImage: "clock").font(.callout).foregroundStyle(.secondary)

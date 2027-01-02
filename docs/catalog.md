@@ -15,7 +15,7 @@ Opening or refreshing the catalog never reads or displays your Switch library. S
 **Automatically check for updates** is on by default. SwitchDrop checks public metadata when you open the window if a check is due, then every 24 hours while it stays open.
 
 - If either TitleDB input changes, SwitchDrop downloads both files from the same revision and rebuilds the catalog locally. The two inputs total about 138 MB before compression. Unchanged inputs skip the large downloads.
-- An open queue keeps its original catalog. To apply an update to those packages, finish the transfer, clear the list and add them again.
+- An open queue keeps its original catalog. After you quit and reopen SwitchDrop, it checks saved packages against the current catalog.
 - If a source fails, SwitchDrop keeps the previous data where available. Check **Content Catalog…** for details.
 
 ## Sources and privacy
@@ -35,8 +35,9 @@ Public sources receive no console credentials, inventory lists, filenames, packa
 
 ## Local storage
 
-SwitchDrop saves two files in `~/Library/Application Support/SwitchDrop/`. It writes each file atomically and checks its SHA-256 checksum on load.
+SwitchDrop writes files atomically in `~/Library/Application Support/SwitchDrop/`. It checks the SHA-256 checksum of each catalog cache on load.
 
+- `Queue-v1.plist` stores the ordered list of package paths, file sizes, modification dates, available header digests and transfer results. These paths can reveal game names and folder locations. **Clear List** removes the saved queue. SwitchDrop checks the original files again when reopening the app.
 - `Content-v1.cache` contains public version lists, game IDs used for release lookups and requested storefront metadata. These records may reveal which games were checked. Live installed versions, pairing data and package paths are excluded.
 - `TitleDB-v1.cache` contains the validated DLC catalog and its revision. If the file is missing or damaged, SwitchDrop falls back to the bundled snapshot. The paired lookup remains available even if neither catalog loads.
 

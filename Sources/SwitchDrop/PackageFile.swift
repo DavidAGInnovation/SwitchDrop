@@ -21,11 +21,17 @@ struct Title: Hashable {
         self.version = version
     }
 
+    static let idTag = #/(?i)\[([0-9a-f]{16})\]/#
+
     init?(filename: String) {
-        let pattern = #/(?i)\[([0-9a-f]{16})\]\s*\[v([0-9]+)\]/#
-        let matches = filename.matches(of: pattern)
-        guard matches.count == 1, let match = matches.first, let id = UInt64(match.1, radix: 16),
-              let version = UInt32(match.2) else { return nil }
+        let ids = filename.matches(of: Self.idTag)
+        let versions = filename.matches(of: #/(?i)\[v([0-9]+)\]/#)
+        // Allow region tags such as [US] without pairing unrelated IDs and versions.
+        guard ids.count == 1, let tag = ids.first, let id = UInt64(tag.1, radix: 16),
+              versions.count == 1, let revision = versions.first, let version = UInt32(revision.1),
+              tag.range.upperBound <= revision.range.lowerBound else { return nil }
+        let gap = filename[tag.range.upperBound..<revision.range.lowerBound]
+        guard gap.wholeMatch(of: #/(?i)\s*(?:\[[a-z]{2,3}\]\s*)*/#) != nil else { return nil }
         self.init(id: id, version: version)
     }
 }
@@ -59,7 +65,8 @@ struct PackageFile: Identifiable {
     let catalogRecord: DLCCatalog.Record?
     let declaredDLCID: UInt64?
     let signature: SignatureCheck
-    private let headerDigest: SHA256.Digest?
+    let headerDigest: Data?
+    let unavailableReason: String?
     var catalogTitle: Title? {
         guard let content, let catalogRecord, catalogRecord.payloads == content.payloads else { return nil }
         return catalogRecord.title
@@ -79,7 +86,7 @@ struct PackageFile: Identifiable {
     }
 
     enum Block {
-        case conflict, ambiguous, unknown, unavailable, missing, invalidContent, inconsistent, older
+        case conflict, ambiguous, unknown, unavailable, missing, invalidContent, inconsistent, older, source
     }
 
     var requiredGame: UInt64? {
@@ -94,6 +101,7 @@ struct PackageFile: Identifiable {
     }
 
     func installBlock(using inventory: Inventory?) -> Block? {
+        if unavailableReason != nil { return .source }
         if conflictingID != nil { return .conflict }
         if catalogRecord != nil && catalogTitle == nil { return .invalidContent }
         if let content, let catalogTitle, inventory?.contradicts(content, title: catalogTitle) == true {
@@ -136,7 +144,27 @@ struct PackageFile: Identifiable {
 
     var name: String { url.lastPathComponent }
 
+    // Keep an offline row in place without trusting saved metadata for transfer.
+    init(unavailable saved: SavedPackage, reason: String) {
+        url = URL(fileURLWithPath: saved.path)
+        size = saved.size
+        modified = saved.modified
+        required = IndexSet(integersIn: 0..<saved.requiredCount)
+        headerDigest = saved.headerDigest
+        unavailableReason = reason
+        title = Title(filename: url.lastPathComponent)
+        directoryIDs = []
+        filenameIDs = []
+        content = nil
+        signedMetadata = nil
+        ticketlessCNMT = false
+        catalogRecord = nil
+        declaredDLCID = nil
+        signature = .notApplicable
+    }
+
     init(_ source: URL, catalog: DLCCatalog? = .bundled, verifier: NCAVerifier = .local) throws {
+        unavailableReason = nil
         url = source.standardizedFileURL.resolvingSymlinksInPath()
         guard Self.extensions.contains(url.pathExtension.lowercased()),
               !url.lastPathComponent.contains(where: { $0.isNewline }) else {
@@ -158,7 +186,7 @@ struct PackageFile: Identifiable {
             let layout = try Self.pfs(file, size: length, verifier: verifier)
             signature = layout.signature
             declaredDLCID = layout.declaredDLCID
-            headerDigest = layout.headerDigest
+            headerDigest = Data(layout.headerDigest)
             required = layout.required
             directoryIDs = layout.ids
             signedMetadata = layout.signedMetadata
@@ -180,6 +208,7 @@ struct PackageFile: Identifiable {
     }
 
     func open() throws -> FileHandle {
+        if let unavailableReason { throw Problem(unavailableReason) }
         let handle = try FileHandle(forReadingFrom: url)
         let current = try URL(fileURLWithPath: url.path).resourceValues(forKeys: [.contentModificationDateKey])
         guard try handle.seekToEnd() == size, current.contentModificationDate == modified else {
@@ -191,7 +220,7 @@ struct PackageFile: Identifiable {
             try handle.seek(toOffset: 0)
             let layout = try Self.pfs(handle, size: size, verifier: .unconfigured)
             guard layout.ids == directoryIDs, layout.required == required,
-                  layout.headerDigest == headerDigest,
+                  Data(layout.headerDigest) == headerDigest,
                   layout.content == content, layout.ticketlessCNMT == ticketlessCNMT else {
                 throw Problem("\(name) changed. Remove it and add it again.")
             }
